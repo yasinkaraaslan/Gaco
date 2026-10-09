@@ -91,12 +91,12 @@ init :: (window: Window_Type) -> bool {
         #import "File_Utilities";
 
         // Request dGPU from Mesa
-        setenv("DRI_PRIME", "1", 1);
+        setenv("DRI_PRIME", "1", 0);
         // Request dGPU from Nvidia proprietary drivers
         if file_exists("/sys/module/nvidia") {
-            setenv("__NV_PRIME_RENDER_OFFLOAD", "1", 1);
-            setenv("__GLX_VENDOR_LIBRARY_NAME", "nvidia", 1);
-            // setenv("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/10_nvidia.json", 1)
+            setenv("__NV_PRIME_RENDER_OFFLOAD", "1", 0);
+            setenv("__GLX_VENDOR_LIBRARY_NAME", "nvidia", 0);
+            // setenv("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/10_nvidia.json", 1);
             // setenv("__NV_PRIME_RENDER_OFFLOAD_PROVIDER","NVIDIA-G0", 1);
         }
     }
@@ -780,7 +780,7 @@ present :: (interval: u32 = 1) {
     if current_msaa == 1 || (internal_width == window_width && internal_height == window_height) {
         glBlitNamedFramebuffer(
             custom_fbo, 0,
-            0, 0, window_width, window_height,
+            0, 0, internal_width, internal_height,
             0, window_height, window_width, 0,
             GL_COLOR_BUFFER_BIT,
             ifx current_msaa == 1 then cast(u32)GL_LINEAR else GL_NEAREST
@@ -2389,9 +2389,9 @@ get_dimensions :: (hwnd: HWND) -> (x: s32, y: s32, width: s32, height: s32) {
 else #if OS == .LINUX {
 
 egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool) -> bool {
-    if !x_global_display init_global_display();
-
-    egl_display = eglGetDisplay(cast(EGLNativeDisplayType) x_global_display);
+    init_global_display();
+    egl_display = eglGetPlatformDisplay(EGL_PLATFORM_X11_KHR, x_global_display, EGLAttrib.[EGL_NONE].data);
+    // egl_display = eglGetDisplay(cast(EGLNativeDisplayType) x_global_display);
 
     if egl_display == EGL_NO_DISPLAY {
         log_error("[Gaco] Failed to get EGL display. Error: 0x%", formatInt(eglGetError(), 16));

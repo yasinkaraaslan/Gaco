@@ -126,7 +126,7 @@ Texture_Flags :: enum_flags u32 {
 
 - 2D Texture: Default (`array_count_or_depth = 1`).
 - 2D Array: Set `array_count_or_depth = N`.
-- Cubemap: `.Cubemap`, with `array_count_or_depth = 6` (or `6 * N` for cube arrays).
+- Cubemap: `.Cubemap`, with `array_count_or_depth = N` for cubemap arrays.
 - 3D Volume: `.Is_3D`, with `array_count_or_depth = depth`.
 - MSAA render target: `.Multisample`, `mip_levels_or_msaa = sample count`.
 - UAV / Storage Image: `.Compute_RW` (`RWTexture2D` in HLSL).

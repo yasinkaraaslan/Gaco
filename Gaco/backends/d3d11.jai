@@ -536,6 +536,9 @@ present :: (interval: u32 = 1) {
     back_buffer: *ID3D11Texture2D;
     ID3D11View_GetResource(window_render_target.color_views[0], xx *back_buffer);
 
+    // This supports rendering at a different resolution from the window, but if the aspect ratio is different
+    // the image would look stretched. So we'd want to implement letterboxing in the future.
+    // (and put the resulting rect inside gaco_state so the developer can use it)
     ID3D11DeviceContext_ResolveSubresource(
         device_context,
         back_buffer, 0,
@@ -1470,7 +1473,7 @@ handle_exception :: (pExceptionInfo: *Crash_Handler.EXCEPTION_POINTERS) -> s32 #
 log_messages_and_get_last :: () -> string, bool {
     info: *ID3D11InfoQueue;
     hr := IUnknown_QueryInterface(device, *uid(ID3D11InfoQueue_UUID), cast(**void) *info);
-    check_hr("ID3D11Device.QueryInterface(ID3D11InfoQueue_UUID)", #code return "", false);
+    if FAILED(hr) return "", false;
 
     message_count := ID3D11InfoQueue_GetNumStoredMessages(info);
     if message_count == 0 return .{}, false;
