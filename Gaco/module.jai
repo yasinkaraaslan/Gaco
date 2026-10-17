@@ -20,8 +20,24 @@
     //
 }
 
+Input_Element :: struct {
+    semantic:        string;
+    semantic_index:  u16;
+    location:        u16;
+    input_slot:      u8; // 0 = vertex, 1 = instance
+    row_count:       u8 = 1;
+    offset:          u16;
+    step_rate:       u16;
+    format:          Format;
+}
+
+Input_Layout :: struct {
+    elements:  []Input_Element;
+}
+
 Shader_Bytecode :: struct {
     mappings: []Texture_Sampler_Mapping; // Only used for OpenGL SPIR-V backend
+    input_layout: Input_Layout;
     vs: string;
     fs: string;
     cs: string;
@@ -79,7 +95,7 @@ Texture_Flags :: enum_flags u32 {
     Compute_RW; // RWTexture2D
 }
 
-Texture_Format :: enum u16 {
+Format :: enum u16 {
     Unknown :: 0;
 
     // Fixed point formats.
@@ -99,6 +115,7 @@ Texture_Format :: enum u16 {
     RGBA16F;
     R32F;
     RG32F;
+    RGB32F;
     RGBA32F;
     RG11B10F;
     RGB9E5F;
@@ -333,11 +350,12 @@ compile_shader_from_memory :: (source: string, type: Shader_Type, debug_file_nam
     backend :: #ifx BACKEND == .D3D11 Shader_Backend.DXBC else Shader_Backend.SPIR_V;
 
     header := Shader_Header.{
-        magic = GACO_MAGIC,
-        version = 1,
+        magic = GACO_SHADER_MAGIC,
+        version = GACO_SHADER_VERSION,
         backend = backend,
         type = type,
         mapping_count = cast(u16)bytecode.mappings.count,
+        input_element_count = cast(s16)bytecode.input_layout.elements.count,
         vs_size = xx bytecode.vs.count,
         fs_size = xx bytecode.fs.count,
         cs_size = xx bytecode.cs.count,
@@ -346,6 +364,11 @@ compile_shader_from_memory :: (source: string, type: Shader_Type, debug_file_nam
     sb: String_Builder;
     append(*sb, cast(*u8)*header, size_of(Shader_Header));
     append(*sb, cast(*u8)bytecode.mappings.data, bytecode.mappings.count * size_of(Texture_Sampler_Mapping));
+    for bytecode.input_layout.elements {
+        append(*sb, cast(*u8)*it.semantic.count, size_of(u32));
+        append(*sb, it.semantic);
+        append(*sb, (*it).(*u8) + size_of(string), size_of(Input_Element) - size_of(string));
+    }
     append(*sb, bytecode.vs);
     append(*sb, bytecode.fs);
     append(*sb, bytecode.cs);
@@ -362,8 +385,13 @@ load_shader_from_memory :: (source: string, debug_name := "") -> Shader {
     cursor := source.data;
     header := (cast(*Shader_Header)cursor).*;
 
-    if header.magic != GACO_MAGIC {
-        log_error("[Gaco] Shader magic is wrong! Expected: % Got: %", formatInt(GACO_MAGIC, 16), formatInt(header.magic, 16));
+    if header.magic != GACO_SHADER_MAGIC {
+        gaco_error("Shader magic is wrong! Expected: % Got: %", formatInt(GACO_SHADER_MAGIC, 16), formatInt(header.magic, 16));
+        return .{};
+    }
+
+    if header.version != GACO_SHADER_VERSION {
+        gaco_error("Shader version is incompatible! Expected: % Got: %. Please recompile your shaders.", GACO_SHADER_VERSION, header.version);
         return .{};
     }
 
@@ -374,6 +402,30 @@ load_shader_from_memory :: (source: string, debug_name := "") -> Shader {
     bytecode.mappings.count = header.mapping_count;
 
     cursor += header.mapping_count * size_of(Texture_Sampler_Mapping);
+
+    // Input elements are stored one after another, each followed by its
+    // null-terminated semantic name, so the stride is variable.
+
+    elements: [..]Input_Element;
+    elements.allocator = temp;
+    array_reserve(*elements, header.input_element_count);
+
+    for 0..header.input_element_count-1 {
+        INLINE_ELEMENT_SIZE :: size_of(Input_Element) - size_of(string);
+        semantic_length := cursor.(*u32).*;
+        cursor += size_of(u32);
+
+        element := array_add(*elements);
+        element.semantic.data = cursor;
+        element.semantic.count = semantic_length;
+
+        cursor += semantic_length;
+        memcpy(element.(*void) + size_of(string), cursor, INLINE_ELEMENT_SIZE);
+        cursor += INLINE_ELEMENT_SIZE;
+    }
+
+    bytecode.input_layout.elements = elements;
+
     bytecode.vs.data = cursor;
     bytecode.vs.count = header.vs_size;
 
@@ -416,28 +468,28 @@ create_buffer :: inline (data: $T, $type: Buffer_Type, usage := Buffer_Usage.Def
     return create_buffer(data_pointer, count, stride, type, usage);
 }
 
-create_texture_from_file :: inline (file_name: string, mip_levels: u32 = 1, format := Texture_Format.RGBA8, flags := Texture_Flags.Sampled) -> Texture {
+create_texture_from_file :: inline (file_name: string, mip_levels: u32 = 1, format := Format.RGBA8, flags := Texture_Flags.Sampled) -> Texture {
     bytes, ok := read_entire_file(file_name,, temp);
     if !ok return .{};
 
     return create_texture_from_memory(bytes, mip_levels, format, flags);
 }
 
-create_texture_from_memory :: (memory: string, mip_levels: u32 = 1, format := Texture_Format.RGBA8, flags := Texture_Flags.Sampled) -> Texture {
+create_texture_from_memory :: (memory: string, mip_levels: u32 = 1, format := Format.RGBA8, flags := Texture_Flags.Sampled) -> Texture {
     width, height, file_channels: s32;
 
     buffer := stbi_load_from_memory(memory.data, cast(s32)memory.count, *width, *height, *file_channels, format_to_channels(format));
     defer if buffer stbi_image_free(buffer);
 
     if !buffer {
-        log_error("[Gaco] Failed to load image from memory.");
+        gaco_error("Failed to load image from memory.");
         return .{};
     }
 
     return create_texture(.[buffer], cast(u32)width, cast(u32)height, 1, mip_levels, format, flags);
 }
 
-create_texture_array_from_files :: (file_names: []string, mip_levels: u32 = 1, format := Texture_Format.RGBA8, flags := Texture_Flags.Sampled) -> Texture {
+create_texture_array_from_files :: (file_names: []string, mip_levels: u32 = 1, format := Format.RGBA8, flags := Texture_Flags.Sampled) -> Texture {
     data := NewArray(file_names.count, *u8,, temp);
     defer for data {
         if it stbi_image_free(it);
@@ -448,7 +500,7 @@ create_texture_array_from_files :: (file_names: []string, mip_levels: u32 = 1, f
     for file_names {
         bytes, ok := read_entire_file(it,, temp);
         if !ok {
-            log_error("[Gaco] Failed to read file for texture array: %", it);
+            gaco_error("Failed to read file for texture array: %", it);
             return .{};
         }
 
@@ -456,7 +508,7 @@ create_texture_array_from_files :: (file_names: []string, mip_levels: u32 = 1, f
         data[it_index] = stbi_load_from_memory(bytes.data, cast(s32)bytes.count, *width, *height, *file_channels, format_to_channels(format));
 
         if !data[it_index] {
-            log_error("[Gaco] STBI Failed to decode image for texture array: %", it);
+            gaco_error("STBI Failed to decode image for texture array: %", it);
             return .{};
         }
 
@@ -464,7 +516,7 @@ create_texture_array_from_files :: (file_names: []string, mip_levels: u32 = 1, f
             texture_width  = cast(u32)width;
             texture_height = cast(u32)height;
         } else if cast(u32)width != texture_width || cast(u32)height != texture_height {
-            log_error("[Gaco] Texture array mismatch: % dimensions do not match the first slice.", it);
+            gaco_error("Texture array mismatch: % dimensions do not match the first slice.", it);
             return .{};
         }
     }
@@ -472,7 +524,7 @@ create_texture_array_from_files :: (file_names: []string, mip_levels: u32 = 1, f
     count := cast(u32)file_names.count;
     if flags & .Cubemap {
         if count == 0 || count % 6 != 0 {
-            log_error("[Gaco] Cubemaps require six images per cube. Got % images.", count);
+            gaco_error("Cubemaps require six images per cube. Got % images.", count);
             return .{};
         }
         // create_texture takes a cube count for cubemaps; the input data still
@@ -682,12 +734,18 @@ debug_region :: (name: string) #expand {
     `defer end_debug_region();
 }
 
-get_bytes_per_block :: inline (format: Texture_Format) -> u32 {
+get_bytes_per_block :: inline (format: Format) -> u32 {
     return TEXTURE_BYTES_PER_BLOCK[format];
 }
 
 free :: (bytecode: Shader_Bytecode) {
     if bytecode.mappings array_free(bytecode.mappings);
+
+    for bytecode.input_layout.elements {
+        if it.semantic free(it.semantic);
+    }
+
+    if bytecode.input_layout.elements array_free(bytecode.input_layout.elements);
     if bytecode.vs  free(bytecode.vs);
     if bytecode.fs  free(bytecode.fs);
     if bytecode.cs  free(bytecode.cs);
@@ -718,6 +776,7 @@ Shader_Header :: struct {
     backend: Shader_Backend;
     type: Shader_Type;
     mapping_count: u16; // Only used for SPIR-V
+    input_element_count: s16; // Signed so if we do 0..count-1 it works
     vs_size: u32;
     fs_size: u32;
     cs_size: u32;
@@ -821,14 +880,15 @@ Shader_Backend :: enum u8 {
     SPIR_V;
 }
 
-GACO_MAGIC :: 0x4F434147; // "GACO"
+GACO_SHADER_MAGIC :: 0x4F434147; // "GACO"
+GACO_SHADER_VERSION :: 2;
 VS_ENTRY_POINT :: "vertex_main";
 FS_ENTRY_POINT :: "fragment_main";
 CS_ENTRY_POINT :: "compute_main";
 
 INSTANCE_PREFIX :: "INST_";
 
-format_to_channels :: (format: Texture_Format) -> s32 {
+format_to_channels :: (format: Format) -> s32 {
     if format == {
         case .R8;         return 1;
         case .RG8;        return 2;
@@ -846,7 +906,7 @@ enum_count :: ($T: Type) -> s64 {
     return high + 1;
 }
 
-is_block_compression :: inline (format: Texture_Format) -> bool {
+is_block_compression :: inline (format: Format) -> bool {
     return format >= .BC1 && format <= .BC7_SRGB;
 }
 
@@ -855,7 +915,7 @@ block_size :: inline (texture: Texture) -> block_width: u32, block_height: u32 {
     return block_width, block_height;
 }
 
-block_size :: inline (width: u32, height: u32, format: Texture_Format) -> block_width: u32, block_height: u32 {
+block_size :: inline (width: u32, height: u32, format: Format) -> block_width: u32, block_height: u32 {
     if !is_block_compression(format)
         return width, height;
     return (width + 3) / 4, (height + 3) / 4;
@@ -891,6 +951,40 @@ get_semantic_info :: (semantic: string) -> is_instance: bool, step_rate: u32 {
     return false, 0;
 }
 
+// Number of components in an input format (1-4).
+format_component_count :: (format: Format) -> u8 {
+    if format == {
+    case .R8;   #through; case .R16;  #through; case .R16F; #through; case .R32F; #through;
+    case .R16I; #through; case .R32I; #through; case .R16U; #through; case .R32U;
+        return 1;
+    case .RG8;  #through; case .RG16F; #through; case .RG32F; #through;
+    case .RG16I; #through; case .RG32I; #through; case .RG16U; #through; case .RG32U;
+        return 2;
+    case .RGB32F; #through; case .RGB32I; #through; case .RGB32U;
+        return 3;
+    };
+    return 4;
+}
+
+// Bytes per component for an input format.
+format_scalar_bytes :: (format: Format) -> u32 {
+    if format == {
+    case .R8;   #through; case .RG8; #through; case .RGBA8; #through; case .RGBA8_SRGB; #through;
+    case .BGRA8; #through; case .BGRA8_SRGB;
+        return 1;
+    case .R16;  #through; case .R16F; #through; case .RG16F; #through; case .RGBA16F; #through;
+    case .R16I; #through; case .RG16I; #through; case .RGBA16I; #through;
+    case .R16U; #through; case .RG16U; #through; case .RGBA16U;
+        return 2;
+    };
+    return 4;
+}
+
+input_format_from_count :: (base: Format, count: u8) -> Format {
+    assert(count >= 1 && count <= 4);
+    return cast(Format)(cast(u16)base + count - 1);
+}
+
 get_plain_old_data_hash :: (my_struct_with_no_pointers: $T) -> u32 {
     #import "Hash";
     return cast,trunc(u32) inline fnv1a_hash(*my_struct_with_no_pointers, size_of(T));
@@ -919,7 +1013,7 @@ gaco_error :: (format_message: string, args: ..Any, identifier := "", $should_br
     #if should_break debug_break();
 }
 
-#assert TEXTURE_BYTES_PER_BLOCK.count == enum_count(Texture_Format);
+#assert TEXTURE_BYTES_PER_BLOCK.count == enum_count(Format);
 TEXTURE_BYTES_PER_BLOCK :: u32.[
     0,  // Unknown
 
@@ -940,6 +1034,7 @@ TEXTURE_BYTES_PER_BLOCK :: u32.[
     8,  // RGBA16F
     4,  // R32F
     8,  // RG32F
+    12, // RGB32F
     16, // RGBA32F
     4,  // RG11B10F
     4,  // RGB9E5F

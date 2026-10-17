@@ -64,7 +64,7 @@ load_dds_from_memory :: (_content: string, name: string) -> bool, DDS_Data {
     }
 
     array_size: u32 = 1;
-    format: Gaco.Texture_Format;
+    format: Gaco.Format;
 
     if pixel_format.four_cc == DX10_CC {
         if content.count < size_of(DDS_Header_DXT) {
@@ -139,7 +139,7 @@ deinit :: (using dds_data: *DDS_Data) {
     if memory free(memory);
 }
 
-dxgi_to_texture_format :: (format: DXGI_Format) -> Gaco.Texture_Format {
+dxgi_to_texture_format :: (format: DXGI_Format) -> Gaco.Format {
     if format == {
         case .BC1_UNORM;      return .BC1;
         case .BC1_UNORM_SRGB; return .BC1_SRGB;
@@ -159,7 +159,7 @@ dxgi_to_texture_format :: (format: DXGI_Format) -> Gaco.Texture_Format {
     }
 }
 
-fourcc_to_texture_format :: (four_cc: u32) -> Gaco.Texture_Format {
+fourcc_to_texture_format :: (four_cc: u32) -> Gaco.Format {
     if four_cc == {
         case DXT1_CC; return .BC1;
         case DXT2_CC; return .BC2;
@@ -180,7 +180,7 @@ DDS_Data :: struct {
     header: *DDS_Header;
     optional_header: *DDS_Header_DXT;
     image_data: []*u8; // Index: Mip slice + (Array slice * Mip levels)
-    format: Gaco.Texture_Format;
+    format: Gaco.Format;
     array_size: u32;
     memory: string; // Owns if not empty
 }

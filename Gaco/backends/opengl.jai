@@ -20,7 +20,7 @@ Texture :: struct {
     width, height, stride: u32;
     depth: u32 = 1;
     mip_levels: u32 = 1;
-    format: Texture_Format;
+    format: Format;
     flags: Texture_Flags;
 
     union {
@@ -121,13 +121,13 @@ init :: (window: Window_Type) -> bool {
 
     // We support 4.5 and require SPIR-V extension.
     if major < TARGET_MAJOR || (major == TARGET_MAJOR && minor < TARGET_MINOR) {
-        log_error("[Gaco] Unsupported OpenGL version: %.%, need at least %.%", major, minor, TARGET_MAJOR, TARGET_MINOR);
+        gaco_error("Unsupported OpenGL version: %.%, need at least %.%", major, minor, TARGET_MAJOR, TARGET_MINOR);
         return false;
     }
 
     SPIRV_EXT_NAME :: "GL_ARB_gl_spirv";
     if !gl_supports_extension(SPIRV_EXT_NAME) {
-        log_error("[Gaco] Required OpenGL extension '%' is not supported by this machine.", SPIRV_EXT_NAME);
+        gaco_error("Required OpenGL extension '%' is not supported by this machine.", SPIRV_EXT_NAME);
         return false;
     }
 
@@ -543,7 +543,8 @@ compile_shader_to_bytecode :: (source: string, type: Shader_Type, file_name: str
 
     if type & .Vertex {
         bytecode.vs = compile(VS_ENTRY_POINT, .Vertex);
-
+        if bytecode.vs
+            bytecode.input_layout = reflect_input_layout(bytecode.vs);
     }
     if type & .Fragment {
         bytecode.fs = compile(FS_ENTRY_POINT, .Fragment);
@@ -606,7 +607,7 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
     }
 
     if type & .Vertex {
-        shader.input_vao = get_input_vao_from_spv(bytecode.vs);
+        shader.input_vao = get_input_vao(bytecode.input_layout);
         if debug_name gl_set_debug_name(shader.input_vao, GL_VERTEX_ARRAY, debug_name);
         shader.vs_program = load(GL_VERTEX_SHADER, bytecode.vs, VS_ENTRY_POINT);
     }
@@ -861,7 +862,7 @@ destroy_render_target :: (render_target: *Render_Target) {
     render_target.color_view_count = 0;
 }
 
-resize :: (width: int, height: int, msaa: u32 = 4, color_format := Texture_Format.RGBA8, depth_format := Texture_Format.D24S8) -> render_target: Render_Target {
+resize :: (width: int, height: int, msaa: u32 = 4, color_format := Format.RGBA8, depth_format := Format.D24S8) -> render_target: Render_Target {
     if custom_fbo != 0 {
         glDeleteFramebuffers(1, *custom_fbo);
         glDeleteTextures(1, *custom_color_texture);
@@ -935,7 +936,7 @@ resize :: (width: int, height: int, msaa: u32 = 4, color_format := Texture_Forma
     return .{custom_fbo, 1};
 }
 
-create_texture :: (data: []*u8, width: u32, height: u32, array_count_or_depth: u32 = 1, mip_levels_or_msaa: u32 = 1, format := Texture_Format.RGBA8, flags := Texture_Flags.Sampled, debug_name := "") -> Texture {
+create_texture :: (data: []*u8, width: u32, height: u32, array_count_or_depth: u32 = 1, mip_levels_or_msaa: u32 = 1, format := Format.RGBA8, flags := Texture_Flags.Sampled, debug_name := "") -> Texture {
     generate_mips := (flags & .Generate_Mips) && mip_levels_or_msaa != 1;
 
     gl_info := GL_TEXTURE_MAP_ARRAY[format];
@@ -1020,7 +1021,7 @@ create_texture :: (data: []*u8, width: u32, height: u32, array_count_or_depth: u
 
         expected_count := array_count * mips_to_upload;
         if data.count < expected_count {
-            log_error("[Gaco] Error while creating texture: Incomplete data array. Expected count %, got %.", expected_count, data.count);
+            gaco_error("Error while creating texture: Incomplete data array. Expected count %, got %.", expected_count, data.count);
             return .{};
         }
 
@@ -1680,61 +1681,97 @@ set_swap_interval :: (interval: s32) {
     current_swap_interval = interval;
 }
 
-get_input_vao_from_spv :: (spv_bytecode: string) -> GLuint {
+Attrib_Type :: enum u8 {
+    Float;
+    Normalized;
+    Int;
+    Double;
+}
+
+input_format_to_gl :: (format: Format) -> type: GLenum, attrib_type: Attrib_Type, component_count: u8 {
+    count := format_component_count(format);
+
+    if format == {
+    // 16-bit formats
+    case .R16F; #through; case .RG16F; #through; case .RGBA16F;
+        return GL_HALF_FLOAT, .Float, count;
+    case .R16U; #through; case .RG16U; #through; case .RGBA16U;
+        return GL_UNSIGNED_SHORT, .Int, count;
+    case .R16I; #through; case .RG16I; #through; case .RGBA16I;
+        return GL_SHORT, .Int, count;
+
+    // 32-bit formats
+    case .R32F; #through; case .RG32F; #through; case .RGB32F; #through; case .RGBA32F;
+        return GL_FLOAT, .Float, count;
+    case .R32U; #through; case .RG32U; #through; case .RGB32U; #through; case .RGBA32U;
+        return GL_UNSIGNED_INT, .Int, count;
+    case .R32I; #through; case .RG32I; #through; case .RGB32I; #through; case .RGBA32I;
+        return GL_INT, .Int, count;
+
+    case;
+        // This will catch 64-bit ints (which OpenGL VAOs don't handle natively via standard attrib formats)
+        // and UNDEFINED formats.
+        log_error("[Gaco] Unsupported input format for the OpenGL VAO: %", format);
+        return 0, .Float, count;
+    }
+}
+
+input_format_from_spv_reflect :: (format: SpvReflectFormat) -> Format {
+    if format == {
+    // 16-bit formats
+    case .R16_UINT;          return .R16U;
+    case .R16G16_UINT;       return .RG16U;
+    case .R16G16B16A16_UINT; return .RGBA16U;
+    case .R16_SINT;          return .R16I;
+    case .R16G16_SINT;       return .RG16I;
+    case .R16G16B16A16_SINT; return .RGBA16I;
+    case .R16_SFLOAT;          return .R16F;
+    case .R16G16_SFLOAT;       return .RG16F;
+    case .R16G16B16A16_SFLOAT; return .RGBA16F;
+
+    // 32-bit formats
+    case .R32_UINT;          return .R32U;
+    case .R32G32_UINT;       return .RG32U;
+    case .R32G32B32_UINT;    return .RGB32U;
+    case .R32G32B32A32_UINT; return .RGBA32U;
+    case .R32_SINT;          return .R32I;
+    case .R32G32_SINT;       return .RG32I;
+    case .R32G32B32_SINT;    return .RGB32I;
+    case .R32G32B32A32_SINT; return .RGBA32I;
+    case .R32_SFLOAT;          return .R32F;
+    case .R32G32_SFLOAT;       return .RG32F;
+    case .R32G32B32_SFLOAT;    return .RGB32F;
+    case .R32G32B32A32_SFLOAT; return .RGBA32F;
+
+    case;
+        return .Unknown;
+    }
+}
+
+reflect_input_layout :: (spv_bytecode: string) -> Input_Layout {
     #import "Sort";
+
+    layout: Input_Layout;
+
     module: SpvReflectShaderModule;
-    check :: (result: SpvReflectResult) #expand {
-        if result != .SUCCESS {
-            log_error("[Gaco] SPIR-V shader reflection failed: %", result);
-            `return 0;
-        }
+    result := spvReflectCreateShaderModule(cast(u64)spv_bytecode.count, spv_bytecode.data, *module);
+    if result != .SUCCESS {
+        gaco_error("SPIR-V shader reflection failed: %", result);
+        return layout;
     }
-
-    Attrib_Type :: enum u8 {
-        Float;
-        Normalized;
-        Int;
-        Double;
-    }
-
-    spv_to_gl :: (format: SpvReflectFormat) -> type: GLenum, attrib_type: Attrib_Type {
-        if format == {
-            // 16-bit formats
-            case .R16_UINT; #through; case .R16G16_UINT; #through; case .R16G16B16_UINT; #through; case .R16G16B16A16_UINT;
-                return GL_UNSIGNED_SHORT, .Int;
-            case .R16_SINT; #through; case .R16G16_SINT; #through; case .R16G16B16_SINT; #through; case .R16G16B16A16_SINT;
-                return GL_SHORT, .Int;
-            case .R16_SFLOAT; #through; case .R16G16_SFLOAT; #through; case .R16G16B16_SFLOAT; #through; case .R16G16B16A16_SFLOAT;
-                return GL_HALF_FLOAT, .Float;
-
-            // 32-bit formats
-            case .R32_UINT; #through; case .R32G32_UINT; #through; case .R32G32B32_UINT; #through; case .R32G32B32A32_UINT;
-                return GL_UNSIGNED_INT, .Int;
-            case .R32_SINT; #through; case .R32G32_SINT; #through; case .R32G32B32_SINT; #through; case .R32G32B32A32_SINT;
-                return GL_INT, .Int;
-            case .R32_SFLOAT; #through; case .R32G32_SFLOAT; #through; case .R32G32B32_SFLOAT; #through; case .R32G32B32A32_SFLOAT;
-                return GL_FLOAT, .Float;
-
-            // 64-bit float formats
-            case .R64_SFLOAT; #through; case .R64G64_SFLOAT; #through; case .R64G64B64_SFLOAT; #through; case .R64G64B64A64_SFLOAT;
-                return GL_DOUBLE, .Double;
-
-            case;
-                // This will catch 64-bit ints (which OpenGL VAOs don't handle natively via standard attrib formats)
-                // and UNDEFINED formats.
-                log_error("[Gaco] Unsupported SPIR-V format mapped to OpenGL VAO: %", format);
-                return 0, .Float;
-        }
-    }
-
-    check(spvReflectCreateShaderModule(cast(u64)spv_bytecode.count, spv_bytecode.data, *module));
     defer spvReflectDestroyShaderModule(*module);
 
     entry_count: u32;
-    check(spvReflectEnumerateEntryPointInputVariables(*module, VS_ENTRY_POINT, *entry_count, null));
+    result = spvReflectEnumerateEntryPointInputVariables(*module, VS_ENTRY_POINT, *entry_count, null);
+    if result != .SUCCESS {
+        gaco_error("Failed to enumerate SPIR-V entry point input variables: %", result);
+        return layout;
+    }
 
     raw_variables := NewArray(entry_count, *SpvReflectInterfaceVariable,, temp);
-    check(spvReflectEnumerateEntryPointInputVariables(*module, VS_ENTRY_POINT, *entry_count, raw_variables.data));
+    if entry_count > 0 {
+        spvReflectEnumerateEntryPointInputVariables(*module, VS_ENTRY_POINT, *entry_count, raw_variables.data);
+    }
 
     valid_variables: [..] *SpvReflectInterfaceVariable;
     valid_variables.allocator = temp;
@@ -1745,52 +1782,82 @@ get_input_vao_from_spv :: (spv_bytecode: string) -> GLuint {
     }
     quick_sort(valid_variables, x => x.location);
 
+    elements: [..]Input_Element;
+
+    offsets: [2]u32;
+
+    for valid_variables {
+        format := input_format_from_spv_reflect(it.format);
+        if format == .Unknown {
+            log_error("[Gaco] Unsupported SPIR-V format mapped to an input layout: %", it.format);
+            continue;
+        }
+
+        semantic := ifx it.semantic then to_string(it.semantic) else {
+            name := to_string(it.name);
+            advance(name, "in.var.".count);
+        };
+
+        is_instance, step_rate := get_semantic_info(semantic);
+        slot := ifx is_instance 1 else 0;
+
+        scalar_bytes    := format_scalar_bytes(format);
+        component_count := format_component_count(format);
+
+        row_count := it.numeric.matrix.row_count;
+        if row_count == 0 row_count = 1;
+        assert(row_count <= 0xFF);
+
+        offsets[slot] = (offsets[slot] + scalar_bytes - 1) & ~(scalar_bytes - 1);
+
+        element: Input_Element;
+        element.semantic       = copy_string(semantic);
+        element.semantic_index = 0;
+        element.location       = cast(u16)it.location;
+        element.input_slot     = cast(u8)slot;
+        element.row_count      = cast(u8)row_count;
+        element.offset         = cast(u16)offsets[slot];
+        element.step_rate      = cast(u16)step_rate;
+        element.format         = format;
+        array_add(*elements, element);
+
+        offsets[slot] += cast(u32)row_count * component_count * scalar_bytes;
+    }
+
+    layout.elements  = elements;
+    return layout;
+}
+
+get_input_vao :: (layout: Input_Layout) -> GLuint {
     input_vao: GLuint;
     glCreateVertexArrays(1, *input_vao);
 
-    binding_offsets: [2]u32;
-
-    for valid_variables {
-        assert(it.format != .UNDEFINED);
-        type, attrib_type := spv_to_gl(it.format);
+    for layout.elements {
+        type, attrib_type, component_count := input_format_to_gl(it.format);
         if type == 0 {
             glDeleteVertexArrays(1, *input_vao);
             return 0;
         }
 
-        semantic_str := ifx it.semantic then to_string(it.semantic) else {
-            name := to_string(it.name);
-            advance(name, 7); // "in.var."
+        slot := cast(GLuint)it.input_slot;
+        if it.input_slot == 1 {
+            glVertexArrayBindingDivisor(input_vao, slot, it.step_rate);
         }
 
-        is_instance, step_rate := get_semantic_info(semantic_str);
-
-        binding_index := ifx is_instance cast(GLuint)1 else 0;
-
-        if is_instance {
-            glVertexArrayBindingDivisor(input_vao, binding_index, step_rate);
-        }
-
-        comps        := ifx it.numeric.vector.component_count else 1;
-        row_count    := ifx it.numeric.matrix.row_count else 1;
-        scalar_bytes := it.numeric.scalar.width / 8;
-
-        binding_offsets[binding_index] = (binding_offsets[binding_index] + scalar_bytes - 1) & ~(scalar_bytes - 1);
-
-        for j: 0..row_count - 1 {
-            loc := it.location + j;
+        scalar_bytes := format_scalar_bytes(it.format);
+        for j: 0..it.row_count - 1 {
+            loc    := cast(GLuint)it.location + cast(GLuint)j;
+            offset := cast(u32)it.offset + cast(u32)j * cast(u32)component_count * scalar_bytes;
 
             glEnableVertexArrayAttrib(input_vao, loc);
             if attrib_type == {
-                case .Float;      glVertexArrayAttribFormat(input_vao, loc, cast(s32)comps, type, GL_FALSE, binding_offsets[binding_index]);
-                case .Normalized; glVertexArrayAttribFormat(input_vao, loc, cast(s32)comps, type, GL_TRUE, binding_offsets[binding_index]);
-                case .Int;        glVertexArrayAttribIFormat(input_vao, loc, cast(s32)comps, type, binding_offsets[binding_index]);
-                case .Double;     glVertexArrayAttribLFormat(input_vao, loc, cast(s32)comps, type, binding_offsets[binding_index]);
+                case .Float;      glVertexArrayAttribFormat(input_vao, loc, cast(s32)component_count, type, GL_FALSE, offset);
+                case .Normalized; glVertexArrayAttribFormat(input_vao, loc, cast(s32)component_count, type, GL_TRUE, offset);
+                case .Int;        glVertexArrayAttribIFormat(input_vao, loc, cast(s32)component_count, type, offset);
+                case .Double;     glVertexArrayAttribLFormat(input_vao, loc, cast(s32)component_count, type, offset);
             }
 
-            glVertexArrayAttribBinding(input_vao, loc, binding_index);
-
-            binding_offsets[binding_index] += comps * scalar_bytes;
+            glVertexArrayAttribBinding(input_vao, loc, slot);
         }
     }
 
@@ -2079,7 +2146,7 @@ gl_map_buffer :: inline (object: GLuint, size: u32, flags: Map_Flags, $copy: boo
             return null, true;
         }
         if status == GL_WAIT_FAILED {
-            log_error("[Gaco] glClientWaitSync failed.");
+            gaco_error("glClientWaitSync failed.");
             return null, false;
         }
     }
@@ -2094,7 +2161,7 @@ gl_map_buffer :: inline (object: GLuint, size: u32, flags: Map_Flags, $copy: boo
 
     ptr := glMapNamedBufferRange(object, offset, size, access);
     if !ptr {
-        log_error("[Gaco] Couldn't map object!");
+        gaco_error("Couldn't map object!");
         return null, false;
     }
 
@@ -2158,7 +2225,7 @@ GL_Format_Info :: struct {
     pixel_type     : u32;
 }
 
-#assert GL_TEXTURE_MAP_ARRAY.count == enum_count(Texture_Format);
+#assert GL_TEXTURE_MAP_ARRAY.count == enum_count(Format);
 GL_TEXTURE_MAP_ARRAY :: GL_Format_Info.[
     .{ GL_NONE, 0, 0 }, // Unknown
 
@@ -2179,6 +2246,7 @@ GL_TEXTURE_MAP_ARRAY :: GL_Format_Info.[
     .{ GL_RGBA16F,  GL_RGBA, GL_HALF_FLOAT },                           // RGBA16F
     .{ GL_R32F,     GL_RED,  GL_FLOAT },                                // R32F
     .{ GL_RG32F,    GL_RG,   GL_FLOAT },                                // RG32F
+    .{ GL_RGB32F,   GL_RGB,  GL_FLOAT },                                // RGB32F
     .{ GL_RGBA32F,  GL_RGBA, GL_FLOAT },                                // RGBA32F
     .{ GL_R11F_G11F_B10F, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV},     // RG11B10F
     .{ GL_RGB9_E5,  GL_RGB,  GL_UNSIGNED_INT_5_9_9_9_REV },             // RGB9E5F
@@ -2394,17 +2462,17 @@ egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool)
     // egl_display = eglGetDisplay(cast(EGLNativeDisplayType) x_global_display);
 
     if egl_display == EGL_NO_DISPLAY {
-        log_error("[Gaco] Failed to get EGL display. Error: 0x%", formatInt(eglGetError(), 16));
+        gaco_error("Failed to get EGL display. Error: 0x%", formatInt(eglGetError(), 16));
         return false;
     }
 
     if !eglInitialize(egl_display, null, null) {
-        log_error("[Gaco] Failed to initialize EGL. Error: 0x%", formatInt(eglGetError(), 16));
+        gaco_error("Failed to initialize EGL. Error: 0x%", formatInt(eglGetError(), 16));
         return false;
     }
 
     if !eglBindAPI(EGL_OPENGL_API) {
-        log_error("[Gaco] Failed to bind OpenGL API. Error: 0x%", formatInt(eglGetError(), 16));
+        gaco_error("Failed to bind OpenGL API. Error: 0x%", formatInt(eglGetError(), 16));
         return false;
     }
 
@@ -2421,7 +2489,7 @@ egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool)
     chosen_config: EGLConfig;
     num_configs: EGLint;
     if !eglChooseConfig(egl_display, attribs.data, *chosen_config, 1, *num_configs) || num_configs == 0 {
-        log_error("[Gaco] Failed to choose EGLConfig.");
+        gaco_error("Failed to choose EGLConfig.");
         return false;
     }
 
@@ -2438,7 +2506,7 @@ egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool)
         vinfo := XGetVisualInfo(x_global_display, VisualIDMask, *vinfo_template, *num_visuals);
 
         if !vinfo {
-            log_error("[Gaco] Failed to get XVisualInfo for EGL Visual ID 0x%.", formatInt(egl_visual_id, 16));
+            gaco_error("Failed to get XVisualInfo for EGL Visual ID 0x%.", formatInt(egl_visual_id, 16));
             return false;
         }
 
@@ -2491,7 +2559,7 @@ egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool)
 
     egl_context := eglCreateContext(egl_display, chosen_config, EGL_NO_CONTEXT, context_attribs.data);
     if !egl_context {
-        log_error("[Gaco] Failed to create EGL context. Error: 0x%", formatInt(eglGetError(), 16));
+        gaco_error("Failed to create EGL context. Error: 0x%", formatInt(eglGetError(), 16));
         return false;
     }
 
@@ -2499,13 +2567,13 @@ egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool)
     if window {
         egl_surface = eglCreateWindowSurface(egl_display, chosen_config, cast(EGLNativeWindowType) target_window, null);
         if !egl_surface {
-            log_error("[Gaco] Failed to create window egl_surface. Error: 0x%", formatInt(eglGetError(), 16));
+            gaco_error("Failed to create window egl_surface. Error: 0x%", formatInt(eglGetError(), 16));
             return false;
         }
     }
 
     if !eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_context) {
-        log_error("[Gaco] Failed to make EGL context current. Error: 0x%", formatInt(eglGetError(), 16));
+        gaco_error("Failed to make EGL context current. Error: 0x%", formatInt(eglGetError(), 16));
         return false;
     }
     return true;

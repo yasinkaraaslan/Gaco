@@ -82,7 +82,7 @@ gr_immediate_flush :: () {
 }
 
 gr_texture_load_from_memory :: (texture: *Gaco.Texture, memory: []u8, srgb: bool, build_mipmaps: bool) -> bool {
-    format := ifx srgb then Gaco.Texture_Format.RGBA8_SRGB else Gaco.Texture_Format.RGBA8;
+    format := ifx srgb then Gaco.Format.RGBA8_SRGB else Gaco.Format.RGBA8;
     result := Gaco.create_texture_from_memory(cast(string)memory, format=format);
 
     if !Gaco.is_valid(result) {

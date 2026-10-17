@@ -30,7 +30,7 @@ Texture :: struct {
     width, height, stride: u32;
     depth: u32 = 1;
     mip_levels: u32 = 1;
-    format: Texture_Format;
+    format: Format;
     flags: Texture_Flags;
 };
 
@@ -422,7 +422,11 @@ compile_shader_to_bytecode :: (source: string, type: Shader_Type, file_name: str
         return output;
     }
 
-    if type & .Vertex    bytecode.vs = compile(VS_ENTRY_POINT, "vs_5_0");
+    if type & .Vertex {
+        bytecode.vs = compile(VS_ENTRY_POINT, "vs_5_0");
+        if bytecode.vs
+            bytecode.input_layout = reflect_input_layout(bytecode.vs);
+    }
     if type & .Fragment  bytecode.fs = compile(FS_ENTRY_POINT, "ps_5_0");
     if type & .Compute   bytecode.cs = compile(CS_ENTRY_POINT, "cs_5_0");
 
@@ -435,7 +439,7 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
         hr := ID3D11Device_CreateVertexShader(device, bytecode.vs.data, xx bytecode.vs.count, null, *shader.vertex_shader);
         check_hr("ID3D11Device.CreateVertexShader", #code `return .{});
 
-        shader.input_layout = get_input_layout_from_bytecode(bytecode.vs);
+        shader.input_layout = create_input_layout(bytecode.input_layout, bytecode.vs);
         if debug_name {
             d3d11_set_debug_name(shader.input_layout, debug_name);
             d3d11_set_debug_name(shader.vertex_shader, debug_name);
@@ -586,7 +590,7 @@ destroy_render_target :: (render_target: *Render_Target) {
     safe_release_and_reset(*render_target.depth_stencil_view);
 }
 
-resize :: (width: int, height: int, msaa: u32 = 4, color_format := Texture_Format.RGBA8, depth_format := Texture_Format.D24S8) -> render_target: Render_Target {
+resize :: (width: int, height: int, msaa: u32 = 4, color_format := Format.RGBA8, depth_format := Format.D24S8) -> render_target: Render_Target {
     backend_set_render_target(.{});
 
     destroy_render_target(*window_render_target);
@@ -619,7 +623,7 @@ resize :: (width: int, height: int, msaa: u32 = 4, color_format := Texture_Forma
 // Image 0 mip data | Image 1 mip data | ...
 // For cubemaps, array_count_or_depth is a cube count (texture.depth is six
 // times that value, one layer per face).
-create_texture :: (data: []*u8, width: u32, height: u32, array_count_or_depth: u32 = 1, mip_levels_or_msaa: u32 = 1, format := Texture_Format.RGBA8, flags := Texture_Flags.Sampled, debug_name := "") -> Texture {
+create_texture :: (data: []*u8, width: u32, height: u32, array_count_or_depth: u32 = 1, mip_levels_or_msaa: u32 = 1, format := Format.RGBA8, flags := Texture_Flags.Sampled, debug_name := "") -> Texture {
     generate_mips := (flags & .Generate_Mips) && mip_levels_or_msaa != 1;
     depth_stencil := format >= .D16 && format <= .D32FS8;
 
@@ -1180,7 +1184,7 @@ box_from_box :: inline (box: Box) -> D3D11_BOX {
     return d_box;
 }
 
-get_depth_format_variants :: inline (format: Texture_Format) -> texture_format: DXGI_FORMAT, srv_format: DXGI_FORMAT {
+get_depth_format_variants :: inline (format: Format) -> texture_format: DXGI_FORMAT, srv_format: DXGI_FORMAT {
    if format == {
     case .D16;
         return .R16_TYPELESS, .R16_UNORM;
@@ -1229,88 +1233,152 @@ d3d11_map_resource :: inline (resource: *ID3D11Resource, flags: Map_Flags, $copy
     return subresource.pData, false;
 }
 
-get_input_layout_from_bytecode :: (bytecode: string) -> *ID3D11InputLayout {
-    reflector: *ID3D11ShaderReflection;
-    defer safe_release(reflector);
+input_format_to_dxgi :: (format: Format) -> DXGI_FORMAT {
+    if format == {
+    case .R32F;          return .R32_FLOAT;
+    case .RG32F;         return .R32G32_FLOAT;
+    case .RGB32F;        return .R32G32B32_FLOAT;
+    case .RGBA32F;       return .R32G32B32A32_FLOAT;
 
-    hr := D3DReflect(bytecode.data, xx bytecode.count, *uid(ID3D11ShaderReflection_UUID), cast(**void)*reflector);
-    check_hr("D3DReflect", #code `return null);
+    case .R16F;          return .R16_FLOAT;
+    case .RG16F;         return .R16G16_FLOAT;
+    case .RGBA16F;       return .R16G16B16A16_FLOAT;
 
-    shader_desc: D3D11_SHADER_DESC;
-    ID3D11ShaderReflection_GetDesc(reflector, *shader_desc);
+    case .R32U;          return .R32_UINT;
+    case .RG32U;         return .R32G32_UINT;
+    case .RGB32U;        return .R32G32B32_UINT;
+    case .RGBA32U;       return .R32G32B32A32_UINT;
 
-    input_layout: *ID3D11InputLayout;
+    case .R16U;          return .R16_UINT;
+    case .RG16U;         return .R16G16_UINT;
+    case .RGBA16U;       return .R16G16B16A16_UINT;
+
+    case .R32I;          return .R32_SINT;
+    case .RG32I;         return .R32G32_SINT;
+    case .RGB32I;        return .R32G32B32_SINT;
+    case .RGBA32I;       return .R32G32B32A32_SINT;
+
+    case .R16I;          return .R16_SINT;
+    case .RG16I;         return .R16G16_SINT;
+    case .RGBA16I;       return .R16G16B16A16_SINT;
+
+    case;
+        log_error("[Gaco] Unsupported input format for D3D11: %", format);
+        return .UNKNOWN;
+    }
+}
+
+input_format_from_d3d :: (mask: u8, component_type: D3D_REGISTER_COMPONENT_TYPE) -> Format {
+    count: u8;
+    if      mask == 1  count = 1;
+    else if mask <= 3  count = 2;
+    else if mask <= 7  count = 3;
+    else if mask <= 15 count = 4;
+    else               return .Unknown;
+
+    if component_type == {
+    case .REGISTER_COMPONENT_FLOAT32; return input_format_from_count(.R32F, count);
+    case .REGISTER_COMPONENT_FLOAT16;
+        if count == 1 return .R16F;
+        if count == 2 return .RG16F;
+        if count == 4 return .RGBA16F;
+        return .Unknown; // D3D11 has no 16-bit RGB input format.
+    case .REGISTER_COMPONENT_UINT32;  return input_format_from_count(.R32U, count);
+    case .REGISTER_COMPONENT_UINT16;
+        if count == 1 return .R16U;
+        if count == 2 return .RG16U;
+        if count == 4 return .RGBA16U;
+        return .Unknown; // D3D11 has no 16-bit RGB input format.
+    case .REGISTER_COMPONENT_SINT32;  return input_format_from_count(.R32I, count);
+    case .REGISTER_COMPONENT_SINT16;
+        if count == 1 return .R16I;
+        if count == 2 return .RG16I;
+        if count == 4 return .RGBA16I;
+        return .Unknown; // D3D11 has no 16-bit RGB input format.
+    case;                             return .Unknown;
+    }
+}
+
+create_input_layout :: (layout: Input_Layout, bytecode: string) -> *ID3D11InputLayout {
+    if layout.elements.count == 0 return null;
+
     input_layout_desc: [..]D3D11_INPUT_ELEMENT_DESC;
     input_layout_desc.allocator = temp;
 
-    for 0..shader_desc.InputParameters-1 {
-        using param_desc: D3D11_SIGNATURE_PARAMETER_DESC;
-        hr := ID3D11ShaderReflection_GetInputParameterDesc(reflector, it, *param_desc);
-        check_hr("ID3D11ShaderReflection.GetInputParameterDesc", #code `return null);
-
+    for element: layout.elements {
         element_desc: D3D11_INPUT_ELEMENT_DESC;
-        element_desc.SemanticName = SemanticName;
-        element_desc.SemanticIndex = SemanticIndex;
-        element_desc.AlignedByteOffset = D3D11_APPEND_ALIGNED_ELEMENT;
-
-        // @Document: How instance parameters are passed.
-        // Instance data is passed to the slot 1 (in bind_buffer) and vertex data to the slot 0.
-        is_instance, step_rate := get_semantic_info(to_string(SemanticName));
-        element_desc.InstanceDataStepRate = step_rate;
-
-        if is_instance {
-            element_desc.InputSlot = 1;
-            element_desc.InputSlotClass = .INSTANCE_DATA;
-        }
-        else {
-            element_desc.InputSlot = 0;
-            element_desc.InputSlotClass = .VERTEX_DATA;
-        }
-
-        // determine DXGI format
-        if Mask == 1
-        {
-            if ComponentType == {
-            case .REGISTER_COMPONENT_UINT32;
-                element_desc.Format = .R32_UINT;
-            case .REGISTER_COMPONENT_SINT32;
-                element_desc.Format = .R32_SINT;
-            case .REGISTER_COMPONENT_FLOAT32;
-                element_desc.Format = .R32_FLOAT;
-            }
-        }
-        else if Mask <= 3
-        {
-            if ComponentType == {
-                case .REGISTER_COMPONENT_UINT32; element_desc.Format = .R32G32_UINT;
-                case .REGISTER_COMPONENT_SINT32; element_desc.Format = .R32G32_SINT;
-                case .REGISTER_COMPONENT_FLOAT32; element_desc.Format = .R32G32_FLOAT;
-            }
-        }
-        else if Mask <= 7
-        {
-            if ComponentType == {
-                case .REGISTER_COMPONENT_UINT32; element_desc.Format = .R32G32B32_UINT;
-                case .REGISTER_COMPONENT_SINT32; element_desc.Format = .R32G32B32_SINT;
-                case .REGISTER_COMPONENT_FLOAT32; element_desc.Format = .R32G32B32_FLOAT;
-            }
-        }
-        else if Mask <= 15
-        {
-            if ComponentType ==  {
-                case .REGISTER_COMPONENT_UINT32; element_desc.Format = .R32G32B32A32_UINT;
-                case .REGISTER_COMPONENT_SINT32; element_desc.Format = .R32G32B32A32_SINT;
-                case .REGISTER_COMPONENT_FLOAT32; element_desc.Format = .R32G32B32A32_FLOAT;
-            }
-        }
+        element_desc.SemanticName        = temp_c_string(element.semantic);
+        element_desc.SemanticIndex       = cast(u32)element.semantic_index;
+        element_desc.Format              = input_format_to_dxgi(element.format);
+        element_desc.InputSlot           = cast(u32)element.input_slot;
+        element_desc.AlignedByteOffset   = cast(u32)element.offset;
+        element_desc.InputSlotClass      = ifx element.input_slot == 0 then .VERTEX_DATA else .INSTANCE_DATA;
+        element_desc.InstanceDataStepRate = cast(u32)element.step_rate;
 
         array_add(*input_layout_desc, element_desc);
     }
 
-    hr = ID3D11Device_CreateInputLayout(device, input_layout_desc.data, cast(u32) input_layout_desc.count, bytecode.data, cast(u64) bytecode.count, *input_layout);
+    input_layout: *ID3D11InputLayout;
+    hr := ID3D11Device_CreateInputLayout(device, input_layout_desc.data, cast(u32) input_layout_desc.count, bytecode.data, cast(u64) bytecode.count, *input_layout);
     check_hr("ID3D11Device.CreateInputLayout", #code `return null);
 
     return input_layout;
+}
+
+reflect_input_layout :: (bytecode: string) -> Input_Layout {
+    layout: Input_Layout;
+
+    reflector: *ID3D11ShaderReflection;
+    defer safe_release(reflector);
+
+    hr := D3DReflect(bytecode.data, xx bytecode.count, *uid(ID3D11ShaderReflection_UUID), cast(**void)*reflector);
+    check_hr("D3DReflect", #code `return layout);
+
+    shader_desc: D3D11_SHADER_DESC;
+    ID3D11ShaderReflection_GetDesc(reflector, *shader_desc);
+
+    elements: [..]Input_Element;
+
+    offsets: [2]u32;
+
+    for 0..shader_desc.InputParameters-1 {
+        using param_desc: D3D11_SIGNATURE_PARAMETER_DESC;
+        hr := ID3D11ShaderReflection_GetInputParameterDesc(reflector, it, *param_desc);
+        check_hr("ID3D11ShaderReflection.GetInputParameterDesc", #code `return layout);
+
+        format := input_format_from_d3d(Mask, ComponentType);
+        if format == .Unknown {
+            log_error("[Gaco] Unsupported input format in the vertex shader input signature.");
+            continue;
+        }
+
+        semantic := to_string(SemanticName);
+
+        // @Document: How instance parameters are passed.
+        // Instance data is passed to slot 1 (in bind_buffer) and vertex data to slot 0.
+        is_instance, step_rate := get_semantic_info(semantic);
+        slot := ifx is_instance 1 else 0;
+
+        scalar_bytes    := format_scalar_bytes(format);
+        component_count := format_component_count(format);
+
+        offsets[slot] = (offsets[slot] + scalar_bytes - 1) & ~(scalar_bytes - 1);
+
+        element: Input_Element;
+        element.semantic       = copy_string(semantic);
+        element.semantic_index = cast(u16)SemanticIndex;
+        element.location       = cast(u16)elements.count;
+        element.input_slot     = cast(u8) slot;
+        element.offset         = cast(u16)offsets[slot];
+        element.step_rate      = cast(u16)step_rate;
+        element.format         = format;
+        array_add(*elements, element);
+
+        offsets[slot] += cast(u32)component_count * scalar_bytes;
+    }
+
+    layout.elements  = elements;
+    return layout;
 }
 
 
@@ -1359,7 +1427,7 @@ d3d11_set_blend :: inline (descs: []Blend_Desc, alpha_to_coverage_enable: bool, 
 
 }
 
-#assert DXGI_FORMAT_MAP.count == enum_count(Texture_Format);
+#assert DXGI_FORMAT_MAP.count == enum_count(Format);
 DXGI_FORMAT_MAP :: DXGI_FORMAT.[
     .UNKNOWN,               // Unknown
 
@@ -1380,6 +1448,7 @@ DXGI_FORMAT_MAP :: DXGI_FORMAT.[
     .R16G16B16A16_FLOAT,    // RGBA16F
     .R32_FLOAT,             // R32F
     .R32G32_FLOAT,          // RG32F
+    .R32G32B32_FLOAT,       // RGB32F
     .R32G32B32A32_FLOAT,    // RGBA32F
     .R11G11B10_FLOAT,       // RG11B10F
     .R9G9B9E5_SHAREDEXP,    // RGB9E5F

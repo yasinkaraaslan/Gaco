@@ -112,7 +112,7 @@ To upload data to an existing buffer, use:
 ```jai
 create_texture :: (data: []*u8, width: u32, height: u32,
                     array_count_or_depth: u32 = 1, mip_levels_or_msaa: u32 = 1,
-                    format := Texture_Format.RGBA8, flags := Texture_Flags.Sampled,
+                    format := Format.RGBA8, flags := Texture_Flags.Sampled,
                     debug_name := "") -> Texture
 ```
 
