@@ -1887,6 +1887,7 @@ build_combined_image_samplers :: (bytecode: string, stage: Shader_Type, mappings
 
     bindings      := NewArray(id_bound, u32,, temp);       // Result ID -> Binding value
     loads         := NewArray(id_bound, u32,, temp);       // Result ID -> Variable ID it loaded from
+    image_types   := NewArray(id_bound, u32,, temp);       // Combined image variable -> original image type
     id_remap      := NewArray(id_bound, u32,, temp);       // Old ID -> New ID to replace it with
     deleted_ids   := NewArray(id_bound, bool,, temp);      // IDs marked for deletion
     inst_ptrs     := NewArray(id_bound, [..]u32,, temp);  // ID -> Pointer to instruction data
@@ -1935,6 +1936,9 @@ build_combined_image_samplers :: (bytecode: string, stage: Shader_Type, mappings
                 inst_ptrs[inst[2]] = inst;
             case .Variable;
                 inst_ptrs[inst[2]] = inst;
+            case .TypePointer; #through;
+            case .TypeImage;
+                inst_ptrs[inst[1]] = inst;
         }
 
         array_add(*instructions, inst);
@@ -2030,6 +2034,9 @@ build_combined_image_samplers :: (bytecode: string, stage: Shader_Type, mappings
             decorate_inst[3] = cast(u32) mapped_idx;
         }
 
+        if image_types[c.image_var_id] == 0
+            image_types[c.image_var_id] = inst_ptrs[c.image_load_id][1];
+
         id_remap[c.sampled_img_id] = c.image_load_id;
 
         ptr_type := get_or_create_ptr_type(c.sampled_img_type, *instructions, *id_bound);
@@ -2062,17 +2069,76 @@ build_combined_image_samplers :: (bytecode: string, stage: Shader_Type, mappings
         }
     }
 
-    // TODO(Yasin): Handle standalone textures (used with .Load())
+    // OpenGL requires combined image variables even for samplerless texel fetches.
+    for variable_id: 0..inst_ptrs.count-1 {
+        variable := inst_ptrs[variable_id];
+        if !variable || cast(SpvOp)(variable[0] & 0xFFFF) != .Variable continue;
+        if variable[3] != 0 || image_types[variable_id] != 0 continue;
+        if variable[1] >= inst_ptrs.count continue;
+        pointer_type := inst_ptrs[variable[1]];
+        if !pointer_type continue;
+        image_type_id := pointer_type[3];
+        image_type := inst_ptrs[image_type_id];
+        if !image_type || cast(SpvOp)(image_type[0] & 0xFFFF) != .TypeImage continue;
+        if image_type[7] != 1 continue; // Storage images keep their image bindings.
+
+        sampled_type_id: u32;
+        for inst: instructions {
+            if cast(SpvOp)(inst[0] & 0xFFFF) == .TypeSampledImage && inst[2] == image_type_id {
+                sampled_type_id = inst[1];
+                break;
+            }
+        }
+        if sampled_type_id == 0 {
+            sampled_type_id = id_bound;
+            id_bound += 1;
+            type_inst := [..]u32.{allocator=temp};
+            array_add(*type_inst, (3 << 16) | cast(u32)SpvOp.TypeSampledImage, sampled_type_id, image_type_id);
+            for inst, index: instructions {
+                if cast(SpvOp)(inst[0] & 0xFFFF) == .Variable {
+                    array_insert_at(*instructions, type_inst, index);
+                    break;
+                }
+            }
+        }
+        variable[1] = get_or_create_ptr_type(sampled_type_id, *instructions, *id_bound);
+        image_types[variable_id] = image_type_id;
+        for inst: instructions {
+            if cast(SpvOp)(inst[0] & 0xFFFF) == .Load && inst[3] == variable_id
+                inst[1] = sampled_type_id;
+        }
+
+        mapping := Texture_Sampler_Mapping.{
+            mapped_index = cast(u8)mappings.count,
+            texture_index = cast(u8)bindings[variable_id],
+            sampler_index = Texture_Sampler_Mapping.NO_SAMPLER,
+            stage = stage,
+        };
+        binding_insts[variable_id][3] = mapping.mapped_index;
+        array_add(mappings, mapping);
+    }
 
     // Reconstruct the flat bytecode, skipping Nops and rewiring usages.
     out: [..]u32;
     for w: 0..4 array_add(*out, words[w]);
-    out[3] = id_bound;
 
     for inst: instructions {
         op := cast(SpvOp) (inst[0] & 0xFFFF);
 
         if op == .Nop continue;
+
+        // Fetches and size queries take the image extracted from a combined value.
+        if op == .ImageFetch || op == .ImageQuerySizeLod || op == .ImageQuerySize
+            || op == .ImageQueryLevels || op == .ImageQuerySamples {
+            image_id := inst[3];
+            image_type := image_types[loads[image_id]];
+            if image_type != 0 {
+                extracted_id := id_bound;
+                id_bound += 1;
+                array_add(*out, (4 << 16) | cast(u32)SpvOp.Image, image_type, extracted_id, image_id);
+                inst[3] = extracted_id;
+            }
+        }
 
         // Safely remap IDs only where we guarantee they are IDs, not literal numbers.
         // For texture sampling, Word 3 is always the target SampledImage ID.
@@ -2087,6 +2153,8 @@ build_combined_image_samplers :: (bytecode: string, stage: Shader_Type, mappings
 
         for w: 0..inst.count-1 array_add(*out, inst[w]);
     }
+
+    out[3] = id_bound;
 
     new_bytecode: string;
     new_bytecode.data  = cast(*u8) out.data;
@@ -2125,6 +2193,8 @@ flush_resource_bindings :: (mappings: []Texture_Sampler_Mapping, stage: Shader_T
                 sampler_object = default_sampler.object;
 
             glBindSampler(cast(GLuint)unit, sampler_object);
+        } else {
+            glBindSampler(cast(GLuint)unit, 0);
         }
 
     }

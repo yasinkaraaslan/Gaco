@@ -382,6 +382,11 @@ load_shader :: inline (file_name: string) -> Shader {
 }
 
 load_shader_from_memory :: (source: string, debug_name := "") -> Shader {
+    if source.count < size_of(Shader_Header) {
+        gaco_error("Shader file is too small to contain a header.");
+        return .{};
+    }
+
     cursor := source.data;
     header := (cast(*Shader_Header)cursor).*;
 
@@ -395,6 +400,12 @@ load_shader_from_memory :: (source: string, debug_name := "") -> Shader {
         return .{};
     }
 
+    expected_backend :: #ifx BACKEND == .D3D11 Shader_Backend.DXBC else Shader_Backend.SPIR_V;
+    if header.backend != expected_backend {
+        gaco_error("Shader backend is incompatible! Expected: % Got: %. Please recompile your shaders.", expected_backend, header.backend);
+        return .{};
+    }
+
     bytecode: Shader_Bytecode;
 
     cursor += size_of(Shader_Header);
@@ -402,9 +413,6 @@ load_shader_from_memory :: (source: string, debug_name := "") -> Shader {
     bytecode.mappings.count = header.mapping_count;
 
     cursor += header.mapping_count * size_of(Texture_Sampler_Mapping);
-
-    // Input elements are stored one after another, each followed by its
-    // null-terminated semantic name, so the stride is variable.
 
     elements: [..]Input_Element;
     elements.allocator = temp;
