@@ -116,7 +116,7 @@ init :: (window: Window_Type) -> bool {
         if !egl_create_context(window, TARGET_MAJOR, TARGET_MINOR, debug=false) return false;
     }
 
-    gl_load(*gl);
+    load_gl();
     major, minor := gl_get_version();
 
     // We support 4.5 and require SPIR-V extension.
@@ -2446,6 +2446,42 @@ gl_set_debug_name :: inline (id: GLuint, type: GLenum, name: string) {
     #if DEBUG {
         if id == 0 return;
         glObjectLabel(type, id, cast(GLsizei) name.count, name.data);
+    }
+}
+
+load_gl :: () {
+    gl.gl_version_major, gl.gl_version_minor = gl_get_version();
+    if gl.gl_version_major == 0 return;
+
+    members := type_info(GL_Procedures).members;
+    data := cast(*u8) *gl;
+
+    for members {
+        if it.flags & .CONSTANT continue;
+
+        if it.type.type == .PROCEDURE || it.flags & .PROCEDURE_WITH_VOID_POINTER_TYPE_INFO {
+            // These names are zero-terminated it seems.
+            address: *void;
+            #if OS == .WINDOWS {
+                address = cast(*void) wglGetProcAddress(it.name.data);
+            } else #if OS == .LINUX {
+                address = cast(*void) eglGetProcAddress(it.name.data);
+            }
+            dest := cast(**void) (data + it.offset_in_bytes);
+            dest.* = address;
+        } else if it.type.type == .BOOL && begins_with(it.name, "GL_VERSION_") {
+            major, minor := gl_parse_version(it.name);
+            dest := cast(*bool) (data + it.offset_in_bytes);
+            dest.* = gl.gl_version_major > major || (gl.gl_version_major == major && gl.gl_version_minor >= minor);
+        }
+    }
+
+    for members {
+        if it.flags & .CONSTANT || it.type.type != .BOOL continue;
+        if !begins_with(it.name, "GL_") || begins_with(it.name, "GL_VERSION_") continue;
+
+        dest := cast(*bool) (data + it.offset_in_bytes);
+        dest.* = gl_supports_extension(it.name);
     }
 }
 
