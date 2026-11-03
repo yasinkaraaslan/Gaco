@@ -102,13 +102,7 @@ init :: (window: Window_Type) -> bool {
     }
 
     #if OS == .WINDOWS {
-        if window {
-            if !wgl_create_compute_context(TARGET_MAJOR, TARGET_MINOR, DEBUG) return false;
-        }
-        else {
-            hglrc, hdc := wgl_create_context(window, major_version=TARGET_MAJOR, minor_version=TARGET_MINOR, debug=DEBUG, wanted_msaa=0);
-            if !hglrc || !hdc return false;
-        }
+        if !wgl_create_context(window, TARGET_MAJOR, TARGET_MINOR, DEBUG) return false;
     }
     else {
         // Mesa has a bug. We can't enable debug it until it's fixed.
@@ -116,7 +110,7 @@ init :: (window: Window_Type) -> bool {
         if !egl_create_context(window, TARGET_MAJOR, TARGET_MINOR, debug=false) return false;
     }
 
-    load_gl();
+    if !load_gl() return false;
     major, minor := gl_get_version();
 
     // We support 4.5 and require SPIR-V extension.
@@ -200,8 +194,14 @@ deinit :: () {
             hdc := wglGetCurrentDC();
 
             wglMakeCurrent(null, null) ;
-            ReleaseDC(main_window, hdc) ;
+            ReleaseDC(ifx wgl_compute_window else main_window, hdc);
             wglDeleteContext(hglrc);
+        }
+        if wgl_compute_window {
+            DestroyWindow(wgl_compute_window);
+            wgl_compute_window = null;
+            #import "Windows_Utf8";
+            UnregisterClassW(utf8_to_wide("Gaco GL Bootstrap",, temp), GetModuleHandleW(null));
         }
     }
     else #if OS == .LINUX || OS == .ANDROID {
@@ -2449,100 +2449,155 @@ gl_set_debug_name :: inline (id: GLuint, type: GLenum, name: string) {
     }
 }
 
-load_gl :: () {
-    gl.gl_version_major, gl.gl_version_minor = gl_get_version();
-    if gl.gl_version_major == 0 return;
-
+load_gl :: () -> bool {
     members := type_info(GL_Procedures).members;
     data := cast(*u8) *gl;
-
     for members {
         if it.flags & .CONSTANT continue;
+        if it.type.type != .PROCEDURE && !(it.flags & .PROCEDURE_WITH_VOID_POINTER_TYPE_INFO) continue;
 
-        if it.type.type == .PROCEDURE || it.flags & .PROCEDURE_WITH_VOID_POINTER_TYPE_INFO {
-            // These names are zero-terminated it seems.
-            address: *void;
-            #if OS == .WINDOWS {
-                address = cast(*void) wglGetProcAddress(it.name.data);
-            } else #if OS == .LINUX {
-                address = cast(*void) eglGetProcAddress(it.name.data);
+        address: *void;
+        #if OS == .WINDOWS {
+            address = cast(*void) wglGetProcAddress(it.name.data);
+            // Core 1.1 functions are exported by opengl32.dll instead of WGL.
+            value := cast(s64) address;
+            if !address || value == 1 || value == 2 || value == 3 || value == -1 {
+                address = cast(*void) GetProcAddress(GetModuleHandleA("opengl32.dll"), it.name.data);
             }
-            dest := cast(**void) (data + it.offset_in_bytes);
-            dest.* = address;
-        } else if it.type.type == .BOOL && begins_with(it.name, "GL_VERSION_") {
-            major, minor := gl_parse_version(it.name);
-            dest := cast(*bool) (data + it.offset_in_bytes);
-            dest.* = gl.gl_version_major > major || (gl.gl_version_major == major && gl.gl_version_minor >= minor);
+        } else #if OS == .LINUX {
+            address = cast(*void) eglGetProcAddress(it.name.data);
+        }
+        if !address {
+            gaco_error("Failed to load OpenGL procedure '%'.", it.name);
+            return false;
+        }
+        dest := cast(**void) (data + it.offset_in_bytes);
+        dest.* = address;
+    }
+    #if OS == .WINDOWS {
+        wglSwapIntervalEXT = xx wglGetProcAddress("wglSwapIntervalEXT");
+        if !wglSwapIntervalEXT {
+            gaco_error("Failed to load WGL swap interval procedure.");
+            return false;
         }
     }
-
-    for members {
-        if it.flags & .CONSTANT || it.type.type != .BOOL continue;
-        if !begins_with(it.name, "GL_") || begins_with(it.name, "GL_VERSION_") continue;
-
-        dest := cast(*bool) (data + it.offset_in_bytes);
-        dest.* = gl_supports_extension(it.name);
-    }
+    return true;
 }
 
 #if OS == .WINDOWS {
 
-wgl_create_compute_context :: (major: s32, minor: s32, debug: bool) -> bool {
+WGL_ACCELERATION_ARB :: 0x2003;
+WGL_COLOR_BITS_ARB :: 0x2014;
+WGL_CONTEXT_CORE_PROFILE_BIT_ARB :: 0x00000001;
+WGL_CONTEXT_DEBUG_BIT_ARB :: 0x00000001;
+WGL_CONTEXT_FLAGS_ARB :: 0x2094;
+WGL_CONTEXT_MAJOR_VERSION_ARB :: 0x2091;
+WGL_CONTEXT_MINOR_VERSION_ARB :: 0x2092;
+WGL_CONTEXT_PROFILE_MASK_ARB :: 0x9126;
+WGL_DEPTH_BITS_ARB :: 0x2022;
+WGL_DOUBLE_BUFFER_ARB :: 0x2011;
+WGL_DRAW_TO_WINDOW_ARB :: 0x2001;
+WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB :: 0x20A9;
+WGL_FULL_ACCELERATION_ARB :: 0x2027;
+WGL_PIXEL_TYPE_ARB :: 0x2013;
+WGL_SAMPLE_BUFFERS_ARB :: 0x2041;
+WGL_SUPPORT_OPENGL_ARB :: 0x2010;
+WGL_TYPE_RGBA_ARB :: 0x202B;
+
+// Owned only when Gaco creates a hidden window for compute work.
+wgl_compute_window: HWND;
+wglSwapIntervalEXT: (interval: s32) -> BOOL #c_call;
+
+wgl_create_context :: (window: HWND, major: s32, minor: s32, debug: bool) -> bool {
     #import "Windows_Utf8";
-    hInstance := GetModuleHandleW(null);
-
+    success := false;
     wc: WNDCLASSEXW;
-    wc.lpfnWndProc   = DefWindowProcA;
-    wc.hInstance     = hInstance;
-    wc.lpszClassName = utf8_to_wide("DummyGLCompute",, temp);
-    wc.style         = CS_OWNDC;
-    wc.cbSize        = size_of(WNDCLASSEXW);
-    RegisterClassExW(*wc);
+    wc.cbSize = size_of(WNDCLASSEXW);
+    wc.style = CS_OWNDC;
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(null);
+    wc.lpszClassName = utf8_to_wide("Gaco GL Bootstrap",, temp);
+    if !RegisterClassExW(*wc) return false;
+    defer if !wgl_compute_window UnregisterClassW(wc.lpszClassName, wc.hInstance);
 
-    hwnd := CreateWindowExW(
-        0, wc.lpszClassName, utf8_to_wide("GL Compute",, temp),
-        0, 0, 0, 1, 1,
-        null, null, hInstance, null
-    );
-    hdc := GetDC(hwnd);
+    bootstrap_window := CreateWindowExW(0, wc.lpszClassName, wc.lpszClassName, 0, 0, 0, 1, 1, null, null, wc.hInstance, null);
+    if !bootstrap_window return false;
+    defer if bootstrap_window != wgl_compute_window DestroyWindow(bootstrap_window);
+    bootstrap_dc := GetDC(bootstrap_window);
+    if !bootstrap_dc return false;
+    defer if bootstrap_window != wgl_compute_window ReleaseDC(bootstrap_window, bootstrap_dc);
 
     pfd: PIXELFORMATDESCRIPTOR;
-    pfd.nSize      = size_of(PIXELFORMATDESCRIPTOR);
-    pfd.nVersion   = 1;
-    pfd.dwFlags    = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL;
+    pfd.nSize = size_of(PIXELFORMATDESCRIPTOR);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
     pfd.iPixelType = PFD_TYPE_RGBA;
-    pfd.cColorBits = 32;
+    pfd.cColorBits = 24;
+    pf := ChoosePixelFormat(bootstrap_dc, *pfd);
+    if !pf || !SetPixelFormat(bootstrap_dc, pf, *pfd) return false;
 
-    pf := ChoosePixelFormat(hdc, *pfd);
-    if !pf return false;
-
-    if !SetPixelFormat(hdc, pf, *pfd) return false;
-
-    dummy_ctx := wglCreateContext(hdc);
-    if !wglMakeCurrent(hdc, dummy_ctx) return false;
-
-    wglCreateContextAttribsARB: (hdc: HDC, hShareContext : HGLRC, attribList : *s32)->HGLRC #c_call;
-    wglCreateContextAttribsARB = xx wglGetProcAddress("wglCreateContextAttribsARB");
-
-    attribs: [9] s32;
-    idx := 0;
-    attribs[idx] = WGL_CONTEXT_MAJOR_VERSION_ARB; idx += 1;
-    attribs[idx] = major;                         idx += 1;
-    attribs[idx] = WGL_CONTEXT_MINOR_VERSION_ARB; idx += 1;
-    attribs[idx] = minor;                         idx += 1;
-    attribs[idx] = WGL_CONTEXT_PROFILE_MASK_ARB;  idx += 1;
-    attribs[idx] = WGL_CONTEXT_CORE_PROFILE_BIT_ARB; idx += 1;
-
-    if debug {
-        attribs[idx] = WGL_CONTEXT_FLAGS_ARB;       idx += 1;
-        attribs[idx] = WGL_CONTEXT_DEBUG_BIT_ARB;   idx += 1;
+    bootstrap_context := wglCreateContext(bootstrap_dc);
+    if !bootstrap_context return false;
+    defer {
+        if !success wglMakeCurrent(null, null);
+        wglDeleteContext(bootstrap_context);
     }
-    attribs[idx] = 0;
+    if !wglMakeCurrent(bootstrap_dc, bootstrap_context) return false;
 
-    compute_ctx := wglCreateContextAttribsARB(hdc, null, attribs.data);
-    if !wglMakeCurrent(hdc, compute_ctx) return false;
-    wglDeleteContext(dummy_ctx);
+    create_context: (dc: HDC, share: HGLRC, attributes: *s32) -> HGLRC #c_call;
+    choose_format: (dc: HDC, attributes: *s32, float_attributes: *float, max_formats: u32, formats: *s32, count: *u32) -> BOOL #c_call;
+    create_context = xx wglGetProcAddress("wglCreateContextAttribsARB");
+    choose_format = xx wglGetProcAddress("wglChoosePixelFormatARB");
+    if !create_context || !choose_format {
+        gaco_error("Required WGL context creation extensions are unavailable.");
+        return false;
+    }
 
+    dc := bootstrap_dc;
+    if window {
+        dc = GetDC(window);
+        if !dc return false;
+    }
+    defer if !success && window ReleaseDC(window, dc);
+
+    if window {
+        // MSAA is handled by Gaco's offscreen framebuffer.
+        attributes := s32.[
+            WGL_DRAW_TO_WINDOW_ARB, 1,
+            WGL_SUPPORT_OPENGL_ARB, 1,
+            WGL_DOUBLE_BUFFER_ARB, 1,
+            WGL_ACCELERATION_ARB, WGL_FULL_ACCELERATION_ARB,
+            WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB,
+            WGL_COLOR_BITS_ARB, 24,
+            WGL_DEPTH_BITS_ARB, 24,
+            WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB, 1,
+            WGL_SAMPLE_BUFFERS_ARB, 0,
+            0
+        ];
+        count: u32;
+        if !choose_format(dc, attributes.data, null, 1, *pf, *count) || count == 0 {
+            gaco_error("No suitable WGL pixel format is available.");
+            return false;
+        }
+        if !DescribePixelFormat(dc, pf, size_of(PIXELFORMATDESCRIPTOR), *pfd) return false;
+        if !SetPixelFormat(dc, pf, *pfd) return false;
+    }
+
+    attributes := s32.[
+        WGL_CONTEXT_MAJOR_VERSION_ARB, major,
+        WGL_CONTEXT_MINOR_VERSION_ARB, minor,
+        WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+        WGL_CONTEXT_FLAGS_ARB, cast(s32) (ifx debug then WGL_CONTEXT_DEBUG_BIT_ARB else 0),
+        0
+    ];
+    gl_context := create_context(dc, null, attributes.data);
+    if !gl_context return false;
+    if !wglMakeCurrent(dc, gl_context) {
+        wglDeleteContext(gl_context);
+        return false;
+    }
+    success = true;
+    if !window wgl_compute_window = bootstrap_window;
     return true;
 }
 
@@ -2572,7 +2627,8 @@ egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool)
         return false;
     }
 
-    if !eglInitialize(egl_display, null, null) {
+    egl_major, egl_minor: EGLint;
+    if !eglInitialize(egl_display, *egl_major, *egl_minor) {
         gaco_error("Failed to initialize EGL. Error: 0x%", formatInt(eglGetError(), 16));
         return false;
     }
@@ -2694,7 +2750,7 @@ get_dimensions :: (win: Window) -> (x: s32, y: s32, width: s32, height: s32) {
 
 }
 
-#import "GL";
+#load "gl_procs.jai";
 
 #if OS == .WINDOWS {
     #import "Windows";
