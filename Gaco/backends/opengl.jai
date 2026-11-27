@@ -2265,6 +2265,9 @@ using GL_State: struct {
             egl_child_window: Window;
         }
     }
+    else #if OS == .WINDOWS {
+        wgl_compute_window: HWND;
+    }
 
     Bound_Buffer :: struct {
         object: GLuint;
@@ -2505,7 +2508,6 @@ WGL_SUPPORT_OPENGL_ARB :: 0x2010;
 WGL_TYPE_RGBA_ARB :: 0x202B;
 
 // Owned only when Gaco creates a hidden window for compute work.
-wgl_compute_window: HWND;
 wglSwapIntervalEXT: (interval: s32) -> BOOL #c_call;
 
 wgl_create_context :: (window: HWND, major: s32, minor: s32, debug: bool) -> bool {

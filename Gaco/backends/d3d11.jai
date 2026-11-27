@@ -1032,6 +1032,10 @@ get_d3d_device_context :: () -> *ID3D11DeviceContext {
     return device_context;
 }
 
+get_dxgi_swap_chain :: () -> *IDXGISwapChain1 {
+    return swap_chain;
+}
+
 #scope_module
 
 
