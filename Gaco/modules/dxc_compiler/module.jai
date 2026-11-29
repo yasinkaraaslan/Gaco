@@ -1,5 +1,5 @@
 //
-// DirectXShaderCompiler module. Currently windows and linux only, Android support is coming "soon"!
+// DirectXShaderCompiler module. Currently windows, linux, and macOS only, Android support is coming "soon"!
 //
 #module_parameters () (NINTENDO_SUPPORT := false);
 
@@ -117,13 +117,13 @@ DXC_Compile :: (args: Dxc_Shader_Compiler_Args) -> [..]u8 {
     }
 
     // Dxc wants all its string arguments as wide strings.
-    // Wide strings are 32 bits in Linux.
+    // Wide strings are 32 bits in Linux and macOS.
     // https://github.com/microsoft/DirectXShaderCompiler/issues/4742
 
     #if OS == .WINDOWS {
         arguments_wide: [..] *u16;
     }
-    else #if OS == .LINUX {
+    else #if OS == .LINUX || OS == .MACOS {
         arguments_wide: [..] *u32;
     }
 
@@ -165,7 +165,7 @@ DXC_Compile :: (args: Dxc_Shader_Compiler_Args) -> [..]u8 {
         error_blob: *IDxcBlobUtf8;
         defer safe_release(error_blob);
 
-        IDxcResult_GetOutput(dxc_result, .DXC_OUT_ERRORS, *IDxcBlobUtf8_UID, xx *error_blob, null);
+        IDxcResult_GetOutput(dxc_result, .ERRORS, *IDxcBlobUtf8_UID, xx *error_blob, null);
 
         if error_blob && IDxcBlobUtf8_GetStringLength(error_blob) > 0
         {
@@ -226,7 +226,7 @@ BSTR :: struct {};
     #import "Windows";
     #import "Windows_Utf8";
 }
-else #if OS == .LINUX {
+else #if OS == .LINUX || OS == .MACOS {
     SIZE_T :: u64;
     BOOL :: bool;
     HRESULT :: s32;

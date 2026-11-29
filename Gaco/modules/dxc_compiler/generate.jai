@@ -46,6 +46,7 @@ generate_bindings :: () -> bool {
         array_add(*extra_clang_arguments, "-x", "c++", "-DWIN32_LEAN_AND_MEAN");
 
         mimic_spacing_flags &= ~(Mimic_Spacing_Flags.VTABLE);
+        alias_original_enum_names = false;
         log_stripped_declarations = false;
         generate_library_declarations = false;
         footer = DXC_FOOTER;

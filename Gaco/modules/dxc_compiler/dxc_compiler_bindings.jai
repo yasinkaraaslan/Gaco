@@ -434,31 +434,6 @@ DXC_OUT_KIND :: enum s32 {
 
     NUM_ENUMS      :: 14;
     FORCE_DWORD    :: -1;
-
-    DXC_OUT_NONE           :: NONE;
-    DXC_OUT_OBJECT         :: OBJECT;
-    DXC_OUT_ERRORS         :: ERRORS;
-    DXC_OUT_PDB            :: PDB;
-    DXC_OUT_SHADER_HASH    :: SHADER_HASH;
-
-    DXC_OUT_DISASSEMBLY    :: DISASSEMBLY;
-    DXC_OUT_HLSL           :: HLSL;
-
-    DXC_OUT_TEXT           :: TEXT;
-
-    DXC_OUT_REFLECTION     :: REFLECTION;
-    DXC_OUT_ROOT_SIGNATURE :: ROOT_SIGNATURE;
-    DXC_OUT_EXTRA_OUTPUTS  :: EXTRA_OUTPUTS;
-    DXC_OUT_REMARKS        :: REMARKS;
-
-    DXC_OUT_TIME_REPORT    :: TIME_REPORT;
-
-    DXC_OUT_TIME_TRACE     :: TIME_TRACE;
-
-    DXC_OUT_LAST           :: LAST;
-
-    DXC_OUT_NUM_ENUMS      :: NUM_ENUMS;
-    DXC_OUT_FORCE_DWORD    :: FORCE_DWORD;
 }
 
 /// \brief Result of a DXC operation.
