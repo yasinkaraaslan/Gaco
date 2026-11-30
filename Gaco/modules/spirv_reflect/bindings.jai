@@ -6340,4 +6340,10 @@ spvReflectBlockVariableTypeName :: (p_var: *SpvReflectBlockVariable) -> *u8 #for
 
 #scope_file
 
-spirv_reflect :: #library "lib/spirv_reflect";
+#if OS == .WINDOWS {
+    spirv_reflect :: #library "lib/windows/spirv_reflect";
+} else #if OS == .LINUX {
+    spirv_reflect :: #library "lib/linux/spirv_reflect";
+} else #if OS == .MACOS {
+    spirv_reflect :: #library "lib/macos/spirv_reflect";
+}
