@@ -3774,6 +3774,7 @@ spvc_compiler_get_buffer_block_decorations :: (compiler: spvc_compiler, id: spvc
     spirv_cross :: #library "lib/windows/spirv_cross";
 } else #if OS == .LINUX {
     spirv_cross :: #library "lib/linux/libspirv_cross";
+    // We have to specify the version because jai doesn't look inside certain directories where non-versioned stubs are found...
     libstdcpp   :: #system_library,link_always "libstdc++.so.6";
     libgcc_s    :: #system_library,link_always "libgcc_s.so.1";
 } else #if OS == .MACOS {

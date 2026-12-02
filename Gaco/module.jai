@@ -1,8 +1,9 @@
 #module_parameters (BACKEND := DEFAULT_BACKEND, DEBUG := false, REQUEST_HIGH_PERFORMANCE_GPU := true, GRAPHICAL_ERRORS := true) {
     Backend_Type :: enum u32 {
-        OpenGL :: 0;
-        D3D11  :: 1;
-        Metal  :: 2;
+        OpenGL    :: 0;
+        D3D11     :: 1;
+        Metal     :: 2;
+        OpenGL_ES :: 3;
     };
 
     DEFAULT_BACKEND :: #run -> Backend_Type {
@@ -347,12 +348,10 @@ compile_shader_from_memory :: (source: string, type: Shader_Type, debug_file_nam
     bytecode, ok := compile_shader_to_bytecode(source, type, debug_file_name, defines,, temp);
     if !ok return "", false;
 
-    backend :: #ifx BACKEND == .D3D11 Shader_Backend.DXBC else Shader_Backend.SPIR_V;
-
     header := Shader_Header.{
         magic = GACO_SHADER_MAGIC,
         version = GACO_SHADER_VERSION,
-        backend = backend,
+        backend = EXPECTED_SHADER_BACKEND,
         type = type,
         mapping_count = cast(u16)bytecode.mappings.count,
         input_element_count = cast(s16)bytecode.input_layout.elements.count,
@@ -400,9 +399,8 @@ load_shader_from_memory :: (source: string, debug_name := "") -> Shader {
         return .{};
     }
 
-    expected_backend :: #ifx BACKEND == .D3D11 Shader_Backend.DXBC else Shader_Backend.SPIR_V;
-    if header.backend != expected_backend {
-        gaco_error("Shader backend is incompatible! Expected: % Got: %. Please recompile your shaders.", expected_backend, header.backend);
+    if header.backend != EXPECTED_SHADER_BACKEND {
+        gaco_error("Shader backend is incompatible! Expected: % Got: %. Please recompile your shaders.", EXPECTED_SHADER_BACKEND, header.backend);
         return .{};
     }
 
@@ -792,17 +790,25 @@ Shader_Header :: struct {
 
 #if BACKEND == {
 case .D3D11;
-#load "backends/d3d11.jai";
+    #load "backends/d3d11.jai";
 case .OpenGL;
-#load "backends/opengl.jai";
+    #load "backends/opengl.jai";
 
-#import,dir "modules/spirv_reflect";
-DXC :: #import,dir "modules/dxc_compiler";
-#if OS == .LINUX {
-    #import,dir "modules/EGL";
-}
+    #import,dir "modules/spirv_reflect";
+    DXC :: #import,dir "modules/dxc_compiler";
+    #if OS == .LINUX {
+        #import,dir "modules/EGL";
+    }
+case .OpenGL_ES;
+    #load "backends/opengl_es.jai";
+
+    #import,dir "modules/spirv_reflect";
+    DXC :: #import,dir "modules/dxc_compiler";
+    #if OS == .LINUX {
+        #import,dir "modules/EGL";
+    }
 case .Metal;
-#load "backends/metal.jai";
+    #load "backends/metal.jai";
 }
 
 
@@ -886,6 +892,16 @@ Shader_Backend :: enum u8 {
     Unspecified :: 0;
     DXBC :: 1;
     SPIR_V;
+    GLSL_ES;
+}
+
+EXPECTED_SHADER_BACKEND :: #run -> Shader_Backend {
+    #if BACKEND == {
+        case .D3D11;     return .DXBC;
+        case .OpenGL;    return .SPIR_V;
+        case .OpenGL_ES; return .GLSL_ES;
+        case;            return .Unspecified;
+    }
 }
 
 GACO_SHADER_MAGIC :: 0x4F434147; // "GACO"
