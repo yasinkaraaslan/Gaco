@@ -270,11 +270,25 @@ destroy_buffer :: (buffer: *Buffer) {
         glDeleteSync(buffer.fence);
         buffer.fence = 0;
     }
+    if buffer.object {
+        if bound_vertex_buffer.object   == buffer.object  bound_vertex_buffer   = .{};
+        if bound_instance_buffer.object == buffer.object  bound_instance_buffer = .{};
+        if bound_index_buffer           == buffer.object  bound_index_buffer    = 0;
+    }
     glDeleteBuffers(1, *buffer.object);
     buffer.object = 0;
 }
 
 destroy_texture :: (texture: *Texture) {
+    if texture.object {
+        for * bound_textures {
+            #if BACKEND == .OpenGL {
+                if it.* == texture.object  it.* = 0;
+            } else {
+                if it.object == texture.object  it.* = .{};
+            }
+        }
+    }
     if texture.flags & .Copy {
         glDeleteBuffers(1, *texture.object);
         if texture.fence {
@@ -312,6 +326,11 @@ destroy_render_target :: (render_target: *Render_Target) {
 }
 
 destroy_sampler :: (sampler: *Sampler) {
+    if sampler.object {
+        for * bound_samplers {
+            if it.* == sampler.object  it.* = 0;
+        }
+    }
     glDeleteSamplers(1, *sampler.object);
     sampler.object = 0;
 }
@@ -1123,45 +1142,48 @@ egl_create_context :: (window: Window_Type, major: s32, minor: s32, debug: bool,
         egl_visual_id: EGLint;
         eglGetConfigAttrib(egl_display, chosen_config, EGL_NATIVE_VISUAL_ID, *egl_visual_id);
 
-        vinfo_template: XVisualInfo;
-        vinfo_template.visualid = cast(VisualID) egl_visual_id;
-        num_visuals: s32;
-        VisualIDMask :: 0x1;
-        vinfo := XGetVisualInfo(x_global_display, VisualIDMask, *vinfo_template, *num_visuals);
-
-        if !vinfo {
-            gaco_error("Failed to get XVisualInfo for EGL Visual ID 0x%.", formatInt(egl_visual_id, 16));
-            return false;
-        }
-
         win_attrs: XWindowAttributes;
         XGetWindowAttributes(x_global_display, target_window, *win_attrs);
 
-        swa: XSetWindowAttributes;
-        swa.colormap = XCreateColormap(x_global_display, target_window, vinfo.visual, AllocNone);
-        swa.event_mask = NoEventMask;
+        // Only create a child window when the parent window's visual doesn't match the EGL config;
+        // Jai's Window_Creation uses glXChooseVisual which seems to make the context creation fail
+        // on NVIDIA drivers.
 
-        // We have to create a child window because the window created with create_window isn't compatible with EGL
-        // on certain GPUs.
-        // This doesn't seem to have much performance degradation according to my testing.
-        egl_child_window = XCreateWindow(
-            x_global_display,
-            target_window,
-            0, 0,
-            cast(u32) win_attrs.width,
-            cast(u32) win_attrs.height,
-            0,
-            vinfo.depth,
-            InputOutput,
-            vinfo.visual,
-            cast(u64) (CWColormap | CWEventMask),
-            *swa
-        );
+        if win_attrs.visual.visualid != cast(VisualID) egl_visual_id {
+            vinfo_template: XVisualInfo;
+            vinfo_template.visualid = cast(VisualID) egl_visual_id;
+            num_visuals: s32;
+            VisualIDMask :: 0x1;
+            vinfo := XGetVisualInfo(x_global_display, VisualIDMask, *vinfo_template, *num_visuals);
 
-        XMapWindow(x_global_display, egl_child_window);
-        XFree(vinfo);
+            if !vinfo {
+                gaco_error("Failed to get XVisualInfo for EGL Visual ID 0x%.", formatInt(egl_visual_id, 16));
+                return false;
+            }
 
-        target_window = egl_child_window;
+            swa: XSetWindowAttributes;
+            swa.colormap = XCreateColormap(x_global_display, target_window, vinfo.visual, AllocNone);
+            swa.event_mask = NoEventMask;
+
+            egl_child_window = XCreateWindow(
+                x_global_display,
+                target_window,
+                0, 0,
+                cast(u32) win_attrs.width,
+                cast(u32) win_attrs.height,
+                0,
+                vinfo.depth,
+                InputOutput,
+                vinfo.visual,
+                cast(u64) (CWColormap | CWEventMask),
+                *swa
+            );
+
+            XMapWindow(x_global_display, egl_child_window);
+            XFree(vinfo);
+
+            target_window = egl_child_window;
+        }
     }
 
     context_attribs: [9] EGLint;
