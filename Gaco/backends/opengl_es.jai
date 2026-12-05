@@ -336,13 +336,13 @@ compile_shader_to_bytecode :: (source: string, type: Shader_Type, file_name: str
 
         result := DXC.DXC_Compile(`args,, temp);
         if !result {
-            `return .{}, false;
+            return,invoker .{}, false;
         }
 
         spirv_str := cast(string) result;
         glsl_src, ok := spirv_to_glsl_es(spirv_str, shader_type, *sampler_mappings);
         if !ok {
-            `return .{}, false;
+            return,invoker .{}, false;
         }
         return spirv_str, glsl_src;
     }
@@ -392,7 +392,7 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
                 gaco_error("GLES shader compilation failed with no info log.");
             }
             glDeleteProgram(program);
-            `return .{};
+            return,invoker .{};
         }
 
         glAttachShader(program, shader_obj);
@@ -411,7 +411,7 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
                 gaco_error("GLES shader linking failed with no info log.");
             }
             glDeleteProgram(program);
-            `return .{};
+            return,invoker .{};
         }
         return program;
     }

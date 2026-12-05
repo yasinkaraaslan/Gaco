@@ -317,7 +317,7 @@ compile_shader_to_bytecode :: (source: string, type: Shader_Type, file_name: str
 
         result := DXC.DXC_Compile(`args,, temp);
         if !result {
-            `return .{}, false;
+            return,invoker .{}, false;
         }
         new_bytecode := build_combined_image_samplers(cast(string)result, shader_type, *sampler_mappings);
         return new_bytecode;
@@ -364,7 +364,7 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
                 gaco_error("Shader compilation failed with no info log.");
             }
             gaco_error("Shader loading failed.");
-            `return .{};
+            return,invoker .{};
         }
 
         glAttachShader(program, shader);
@@ -383,7 +383,7 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
                 gaco_error("Shader linking failed with no info log.");
             }
             glDeleteProgram(program);
-            `return .{};
+            return,invoker .{};
         }
         return program;
     }

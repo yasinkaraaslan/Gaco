@@ -225,7 +225,7 @@ create_buffer :: (data: *void, count: u32, stride: u32, $type: Buffer_Type, usag
     }
 
     hr := ID3D11Device_CreateBuffer(device, *bd, init_data, *buffer.buffer);
-    check_hr("ID3D11Device.CreateBuffer", #code `return .{});
+    check_hr("ID3D11Device.CreateBuffer", #code return,invoker .{});
     if debug_name  d3d11_set_debug_name(buffer.buffer, debug_name);
 
     #if type == .Structured {
@@ -234,7 +234,7 @@ create_buffer :: (data: *void, count: u32, stride: u32, $type: Buffer_Type, usag
             Buffer.NumElements = count
         };
         hr = ID3D11Device_CreateShaderResourceView(device, buffer.buffer, *srv_desc, *buffer.srv);
-        check_hr("ID3D11Device.CreateShaderResourceView", #code `return .{});
+        check_hr("ID3D11Device.CreateShaderResourceView", #code return,invoker .{});
 
         if debug_name  d3d11_set_debug_name(buffer.srv, debug_name);
     }
@@ -250,7 +250,7 @@ create_buffer :: (data: *void, count: u32, stride: u32, $type: Buffer_Type, usag
         }
 
         hr = ID3D11Device_CreateUnorderedAccessView(device, buffer.buffer, *uav_desc, *buffer.uav);
-        check_hr("ID3D11Device.CreateUnorderedAccessView", #code `return .{});
+        check_hr("ID3D11Device.CreateUnorderedAccessView", #code return,invoker .{});
         if debug_name  d3d11_set_debug_name(buffer.uav, debug_name);
     }
 
@@ -417,7 +417,7 @@ compile_shader_to_bytecode :: (source: string, type: Shader_Type, file_name: str
         check_hr("D3DCompile", #code {
             free(bytecode);
             gaco_error(errors, identifier=file_name);
-            `return .{}, false;
+            return,invoker .{}, false;
         });
         return output;
     }
@@ -437,7 +437,7 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
     shader: Shader;
     if type & .Vertex {
         hr := ID3D11Device_CreateVertexShader(device, bytecode.vs.data, xx bytecode.vs.count, null, *shader.vertex_shader);
-        check_hr("ID3D11Device.CreateVertexShader", #code `return .{});
+        check_hr("ID3D11Device.CreateVertexShader", #code return,invoker .{});
 
         shader.input_layout = create_input_layout(bytecode.input_layout, bytecode.vs);
         if debug_name {
@@ -448,14 +448,14 @@ load_shader_from_bytecode :: (bytecode: Shader_Bytecode, type: Shader_Type, debu
 
     if type & .Fragment {
         hr := ID3D11Device_CreatePixelShader(device, bytecode.fs.data, xx bytecode.fs.count, null, *shader.fragment_shader);
-        check_hr("ID3D11Device.CreatePixelShader", #code `return .{});
+        check_hr("ID3D11Device.CreatePixelShader", #code return,invoker .{});
         if debug_name
             d3d11_set_debug_name(shader.fragment_shader, debug_name);
     }
 
     if type & .Compute {
         hr := ID3D11Device_CreateComputeShader(device, bytecode.cs.data, xx bytecode.cs.count, null, *shader.compute_shader);
-        check_hr("ID3D11Device.CreateComputeShader", #code `return .{});
+        check_hr("ID3D11Device.CreateComputeShader", #code return,invoker .{});
         if debug_name
             d3d11_set_debug_name(shader.compute_shader, debug_name);
     }
@@ -599,11 +599,11 @@ resize :: (width: int, height: int, msaa: u32 = 4, color_format := Format.RGBA8,
     destroy_texture(*custom_depth_texture);
 
     hr := IDXGISwapChain_ResizeBuffers(swap_chain, 0, cast(u32)width, cast(u32)height, .UNKNOWN, 0);
-    check_hr("IDXGISwapChain.ResizeBuffers", #code `return .{});
+    check_hr("IDXGISwapChain.ResizeBuffers", #code return,invoker .{});
 
     back_buffer: Texture;
     hr = IDXGISwapChain_GetBuffer(swap_chain, 0, *uid(ID3D11Texture2D_UUID), xx *back_buffer.texture2d);
-    check_hr("IDXGISwapChain.GetBuffer", #code `return .{});
+    check_hr("IDXGISwapChain.GetBuffer", #code return,invoker .{});
     defer destroy_texture(*back_buffer);
 
     window_render_target = create_render_target(.[back_buffer], .{});
@@ -870,7 +870,7 @@ copy_from_render_target :: (render_target: Render_Target, to: *Texture, index: u
 
     tex: *ID3D11Texture2D;
     hr := IUnknown_QueryInterface(resource, *uid(ID3D11Texture2D_UUID), cast(**void)*tex);
-    check_hr("IUnknown.QueryInterface", #code `return);
+    check_hr("IUnknown.QueryInterface", #code return,invoker);
     defer IUnknown_Release(tex);
 
 
@@ -928,7 +928,7 @@ create_sampler :: (min_filtering: Sampler_Filtering, mag_filtering: Sampler_Filt
 
     sampler: Sampler;
     hr := ID3D11Device_CreateSamplerState(device, *sampler_desc,*sampler.state);
-    check_hr("ID3D11Device.CreateSamplerState", #code `return .{});
+    check_hr("ID3D11Device.CreateSamplerState", #code return,invoker .{});
 
     if debug_name  d3d11_set_debug_name(sampler.state, debug_name);
 
@@ -1324,7 +1324,7 @@ create_input_layout :: (layout: Input_Layout, bytecode: string) -> *ID3D11InputL
 
     input_layout: *ID3D11InputLayout;
     hr := ID3D11Device_CreateInputLayout(device, input_layout_desc.data, cast(u32) input_layout_desc.count, bytecode.data, cast(u64) bytecode.count, *input_layout);
-    check_hr("ID3D11Device.CreateInputLayout", #code `return null);
+    check_hr("ID3D11Device.CreateInputLayout", #code return,invoker null);
 
     return input_layout;
 }
@@ -1336,7 +1336,7 @@ reflect_input_layout :: (bytecode: string) -> Input_Layout {
     defer safe_release(reflector);
 
     hr := D3DReflect(bytecode.data, xx bytecode.count, *uid(ID3D11ShaderReflection_UUID), cast(**void)*reflector);
-    check_hr("D3DReflect", #code `return layout);
+    check_hr("D3DReflect", #code return,invoker layout);
 
     shader_desc: D3D11_SHADER_DESC;
     ID3D11ShaderReflection_GetDesc(reflector, *shader_desc);
@@ -1348,7 +1348,7 @@ reflect_input_layout :: (bytecode: string) -> Input_Layout {
     for 0..shader_desc.InputParameters-1 {
         using param_desc: D3D11_SIGNATURE_PARAMETER_DESC;
         hr := ID3D11ShaderReflection_GetInputParameterDesc(reflector, it, *param_desc);
-        check_hr("ID3D11ShaderReflection.GetInputParameterDesc", #code `return layout);
+        check_hr("ID3D11ShaderReflection.GetInputParameterDesc", #code return,invoker layout);
 
         format := input_format_from_d3d(Mask, ComponentType);
         if format == .Unknown {
@@ -1386,7 +1386,7 @@ reflect_input_layout :: (bytecode: string) -> Input_Layout {
 }
 
 
-check_hr :: (from: string, code_to_insert_after_fail := #code `return false) #expand {
+check_hr :: (from: string, code_to_insert_after_fail := #code return,invoker false) #expand {
     if FAILED(`hr) {
         System :: #import "System";
         error_code := cast,no_check(OS_Error_Code)`hr; // We know that it is less than 0 if it's a failure. OS_Error_Code is a u32

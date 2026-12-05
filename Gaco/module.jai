@@ -676,20 +676,20 @@ set_primitive_type :: inline (primitive_type: Primitive_Type) {
     backend_set_primitive_type(primitive_type);
 }
 
-push_rasterizer_state :: (desc: Rasterizer_Desc) #expand {
+push_rasterizer_state :: (desc: Rasterizer_Desc, caller_scope := #scope_caller) #expand {
     saved_rs := gaco_state.rasterizer;
     set_rasterizer_state(desc);
-    `defer set_rasterizer_state(saved_rs);
+    defer,scope(caller_scope) set_rasterizer_state(saved_rs);
 }
 
-push_depth_stencil_state :: (desc: Depth_Stencil_Desc, stencil_ref: u8 = 0xFF) #expand {
+push_depth_stencil_state :: (desc: Depth_Stencil_Desc, stencil_ref: u8 = 0xFF, caller_scope := #scope_caller) #expand {
     saved_ds  := gaco_state.depth_stencil;
     saved_ref := gaco_state.stencil_ref;
     set_depth_stencil_state(desc, stencil_ref);
-    `defer set_depth_stencil_state(saved_ds, saved_ref);
+    defer,scope(caller_scope) set_depth_stencil_state(saved_ds, saved_ref);
 }
 
-push_blend_state :: (desc: Blend_Desc, alpha_to_coverage_enable := false, blend_factor := Vector4.{}, sample_mask: u32 = 0xFFFF_FFFF) #expand {
+push_blend_state :: (desc: Blend_Desc, alpha_to_coverage_enable := false, blend_factor := Vector4.{}, sample_mask: u32 = 0xFFFF_FFFF, caller_scope := #scope_caller) #expand {
     saved_independent := gaco_state.independent_blend;
     saved_count       := gaco_state.blend_count;
     saved_blends      := gaco_state.blends;
@@ -699,7 +699,7 @@ push_blend_state :: (desc: Blend_Desc, alpha_to_coverage_enable := false, blend_
 
     set_blend_state(desc, alpha_to_coverage_enable, blend_factor, sample_mask);
 
-    `defer {
+    defer,scope(caller_scope) {
         if saved_independent {
             slice: []Blend_Desc;
             slice.data = saved_blends.data;
@@ -711,33 +711,33 @@ push_blend_state :: (desc: Blend_Desc, alpha_to_coverage_enable := false, blend_
     }
 }
 
-push_viewport :: (desc: Viewport_Desc) #expand {
+push_viewport :: (desc: Viewport_Desc, caller_scope := #scope_caller) #expand {
     saved_viewport := gaco_state.viewport;
     set_viewport(desc);
-    `defer set_viewport(saved_viewport);
+    defer,scope(caller_scope) set_viewport(saved_viewport);
 }
 
-push_scissor :: (desc: Rect) #expand {
+push_scissor :: (desc: Rect, caller_scope := #scope_caller) #expand {
     saved_scissor := gaco_state.scissor;
     set_scissor(desc);
-    `defer set_scissor(saved_scissor);
+    defer,scope(caller_scope) set_scissor(saved_scissor);
 }
 
-push_render_target :: (render_target: Render_Target) #expand {
+push_render_target :: (render_target: Render_Target, caller_scope := #scope_caller) #expand {
     saved_rt := gaco_state.render_target;
     set_render_target(render_target);
-    `defer set_render_target(saved_rt);
+    defer,scope(caller_scope) set_render_target(saved_rt);
 }
 
-push_primitive_type :: (primitive_type: Primitive_Type) #expand {
+push_primitive_type :: (primitive_type: Primitive_Type, caller_scope := #scope_caller) #expand {
     saved_pt := gaco_state.primitive_type;
     set_primitive_type(primitive_type);
-    `defer set_primitive_type(saved_pt);
+    defer,scope(caller_scope) set_primitive_type(saved_pt);
 }
 
-debug_region :: (name: string) #expand {
+debug_region :: (name: string, caller_scope := #scope_caller) #expand {
     begin_debug_region(name);
-    `defer end_debug_region();
+    defer,scope(caller_scope) end_debug_region();
 }
 
 get_bytes_per_block :: inline (format: Format) -> u32 {
